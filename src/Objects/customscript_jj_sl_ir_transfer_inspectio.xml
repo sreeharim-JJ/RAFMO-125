@@ -1,0 +1,25 @@
+<suitelet scriptid="customscript_jj_sl_ir_transfer_inspectio">
+  <description></description>
+  <isinactive>F</isinactive>
+  <name>JJ SL IR TRANSFER</name>
+  <notifyadmins>F</notifyadmins>
+  <notifyemails></notifyemails>
+  <notifyowner>T</notifyowner>
+  <notifyuser>F</notifyuser>
+  <scriptfile>[/SuiteScripts/Jobin and Jismi IT Services LLP/RAFMO-125 Transfer to Inspection and Quality Record Creation Automation/jj_sl_ir_transfer_inspection.js]</scriptfile>
+  <scriptdeployments>
+    <scriptdeployment scriptid="customdeploy_jj_sl_ir_transfer_inspectio">
+      <allemployees>F</allemployees>
+      <allpartners>F</allpartners>
+      <allroles>F</allroles>
+      <audslctrole></audslctrole>
+      <eventtype></eventtype>
+      <isdeployed>F</isdeployed>
+      <isonline>F</isonline>
+      <loglevel>DEBUG</loglevel>
+      <runasrole></runasrole>
+      <status>TESTING</status>
+      <title>JJ SL IR TRANSFER</title>
+    </scriptdeployment>
+  </scriptdeployments>
+</suitelet>

@@ -1,0 +1,479 @@
+/**
+ * @NApiVersion 2.1
+ * @NModuleScope SameAccount
+ * @description Common module: routing, validation, Inventory Transfer, IR-QA and QC creation, retry-safe processing.
+ */
+define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime, log) => {
+
+  // ---------- CONFIG (confirm every internal ID against your account) ----------
+  const REC = { IRQA: 'customrecord_jj_irqa', QC: 'customrecord_jj_irqa_qc', ROUTE: 'customrecord_jj_class_route' };
+
+  const F = {
+    IR_STATUS: 'custbody_jj_xfer_status', IR_ERROR: 'custbody_jj_xfer_error',
+    TX_SRC_IR: 'custbody_jj_src_ir', TX_IRQA: 'custbody_jj_irqa',
+    TX_STEP: 'custbody_jj_qa_step', TX_SYS: 'custbody_jj_sys_created'
+  };
+
+  // Internal IDs of custom list values. Custom lists number values 1..n in creation order; verify.
+  const XFER = { NOT_REQUIRED: '1', PENDING: '2', PROCESSING: '3', TRANSFERRED: '4', FAILED: '5' };
+  const IRQA_STATUS = { OPEN: '1' };
+  const QC_STATUS = { READY: '1' };
+  const QA_STEP = { LOCATION_TRANSFER: '1' };
+
+  const MIN_UNITS = 200;
+  const QTY_TOL = 0.00001;
+
+  // ---------- Errors ----------
+  class JJError extends Error {
+    constructor(code, message) {
+      super(`[${code}] ${message}`);
+      this.name = 'JJError';
+      this.code = code;
+    }
+  }
+
+  // ---------- Helpers ----------
+  const isTrue = (v) => v === true || v === 'T';
+  const round = (n) => Math.round(Number(n || 0) * 100000) / 100000;
+  const esc = (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  const checkGovernance = () => {
+    if (runtime.getCurrentScript().getRemainingUsage() < MIN_UNITS) {
+      throw new JJError('JJ_GOVERNANCE', 'Not enough governance left. Run Transfer to Inspection again to continue.');
+    }
+  };
+
+  const isAdmin = () => runtime.getCurrentUser().role === 3;
+
+  const isAuthorized = () => {
+    if (isAdmin()) return true;
+    const user = runtime.getCurrentUser();
+    const allowed = String(runtime.getCurrentScript().getParameter({ name: 'custscript_jj_xfer_roles' }) || '')
+      .split(',').map((s) => s.trim()).filter(Boolean);
+    if (allowed.length) return allowed.includes(String(user.role));
+    return user.getPermission({ name: 'TRAN_ITEMRCPT' }) >= runtime.Permission.EDIT;
+  };
+
+  // ---------- Status ----------
+  const getStatus = (irId) => {
+    const r = search.lookupFields({ type: search.Type.ITEM_RECEIPT, id: irId, columns: [F.IR_STATUS, F.IR_ERROR] });
+    const v = r[F.IR_STATUS];
+    return { status: v && v.length ? String(v[0].value) : '', error: r[F.IR_ERROR] || '' };
+  };
+
+  const setStatus = (irId, status, errorText) => {
+    record.submitFields({
+      type: record.Type.ITEM_RECEIPT, id: irId,
+      values: { [F.IR_STATUS]: status, [F.IR_ERROR]: String(errorText || '').substring(0, 4000) },
+      options: { enableSourcing: false, ignoreMandatoryFields: true }
+    });
+  };
+
+  // Lock: only Pending or Failed can start. Processing blocks a second click.
+  const acquireLock = (irId) => {
+    const { status } = getStatus(irId);
+    if (status === XFER.PROCESSING) throw new JJError('JJ_XFER_BUSY', 'The transfer is already being processed.');
+    if (status === XFER.TRANSFERRED) throw new JJError('JJ_XFER_DONE', 'This receipt is already transferred.');
+    if (status !== XFER.PENDING && status !== XFER.FAILED) {
+      throw new JJError('JJ_XFER_NOT_ELIGIBLE', 'This receipt has no inventory that needs to be transferred.');
+    }
+    setStatus(irId, XFER.PROCESSING, '');
+  };
+
+  const resetStuck = (irId) => {
+    if (!isAdmin()) throw new JJError('JJ_NOT_AUTHORIZED', 'Only an administrator can reset the status.');
+    if (getStatus(irId).status !== XFER.PROCESSING) throw new JJError('JJ_XFER_NOT_ELIGIBLE', 'The receipt is not in Processing.');
+    setStatus(irId, XFER.FAILED, 'Processing was interrupted and reset by an administrator. Run the transfer again to continue.');
+  };
+
+  // ---------- Routing ----------
+  const getRoutes = () => {
+    const map = {};
+    search.create({
+      type: REC.ROUTE,
+      filters: [['isinactive', 'is', 'F']],
+      columns: ['custrecord_jj_rt_class', 'custrecord_jj_rt_transfer', 'custrecord_jj_rt_dest_loc',
+        'custrecord_jj_rt_dest_bin', 'custrecord_jj_rt_qc_req', 'custrecord_jj_rt_stream']
+    }).run().each((r) => {
+      map[r.getValue('custrecord_jj_rt_class')] = {
+        transfer: isTrue(r.getValue('custrecord_jj_rt_transfer')),
+        destLoc: r.getValue('custrecord_jj_rt_dest_loc'),
+        destLocText: r.getText('custrecord_jj_rt_dest_loc'),
+        destBin: r.getValue('custrecord_jj_rt_dest_bin'),
+        destBinText: r.getText('custrecord_jj_rt_dest_bin'),
+        qcRequired: isTrue(r.getValue('custrecord_jj_rt_qc_req')),
+        stream: r.getValue('custrecord_jj_rt_stream')
+      };
+      return true;
+    });
+    return map;
+  };
+
+  const getItemClasses = (itemIds) => {
+    const map = {};
+    const ids = [...new Set(itemIds)];
+    if (!ids.length) return map;
+    search.create({ type: search.Type.ITEM, filters: [['internalid', 'anyof', ids]], columns: ['class'] })
+      .run().each((r) => { map[r.id] = { id: r.getValue('class'), text: r.getText('class') }; return true; });
+    return map;
+  };
+
+  // Used by the User Event to decide Pending / Not required
+  const receiptNeedsTransfer = (rec) => {
+    const items = [];
+    const n = rec.getLineCount({ sublistId: 'item' });
+    for (let i = 0; i < n; i++) {
+      if (isTrue(rec.getSublistValue({ sublistId: 'item', fieldId: 'itemreceive', line: i }))) {
+        items.push(rec.getSublistValue({ sublistId: 'item', fieldId: 'item', line: i }));
+      }
+    }
+    if (!items.length) return false;
+    const classes = getItemClasses(items);
+    const routes = getRoutes();
+    return items.some((it) => classes[it] && routes[classes[it].id] && routes[classes[it].id].transfer);
+  };
+
+  // ---------- Read receipt ----------
+  const lotCache = {};
+  const resolveLot = (item, lotText) => {
+    const key = `${item}|${lotText}`;
+    if (lotCache[key] !== undefined) return lotCache[key];
+    let id = '';
+    search.create({
+      type: 'inventorynumber',
+      filters: [['item', 'anyof', item], 'AND', ['inventorynumber', 'is', lotText]],
+      columns: ['internalid']
+    }).run().each((r) => { id = r.id; return false; });
+    if (!id) throw new JJError('JJ_LOT_NOT_FOUND', `Lot ${lotText} not found for item ${item}.`);
+    lotCache[key] = id;
+    return id;
+  };
+
+  const loadReceipt = (irId) => {
+    const ir = record.load({ type: record.Type.ITEM_RECEIPT, id: irId });
+    const lines = [];
+    const n = ir.getLineCount({ sublistId: 'item' });
+    for (let i = 0; i < n; i++) {
+      if (!isTrue(ir.getSublistValue({ sublistId: 'item', fieldId: 'itemreceive', line: i }))) continue;
+      const qty = round(ir.getSublistValue({ sublistId: 'item', fieldId: 'quantity', line: i }));
+      if (qty <= 0) continue;
+      const line = {
+        item: String(ir.getSublistValue({ sublistId: 'item', fieldId: 'item', line: i })),
+        itemText: ir.getSublistText({ sublistId: 'item', fieldId: 'item', line: i }),
+        lineKey: String(ir.getSublistValue({ sublistId: 'item', fieldId: 'lineuniquekey', line: i }) || i),
+        srcLoc: String(ir.getSublistValue({ sublistId: 'item', fieldId: 'location', line: i }) ||
+          ir.getValue({ fieldId: 'location' }) || ''),
+        srcLocText: ir.getSublistText({ sublistId: 'item', fieldId: 'location', line: i }),
+        qty, details: []
+      };
+      let sub = null;
+      try { sub = ir.getSublistSubrecord({ sublistId: 'item', fieldId: 'inventorydetail', line: i }); } catch (e) { sub = null; }
+      if (sub) {
+        const m = sub.getLineCount({ sublistId: 'inventoryassignment' });
+        for (let j = 0; j < m; j++) {
+          const lotText = sub.getSublistValue({ sublistId: 'inventoryassignment', fieldId: 'receiptinventorynumber', line: j });
+          line.details.push({
+            lotText: lotText || '',
+            lotId: lotText ? resolveLot(line.item, lotText) : '',
+            bin: sub.getSublistValue({ sublistId: 'inventoryassignment', fieldId: 'binnumber', line: j }) || '',
+            binText: sub.getSublistText({ sublistId: 'inventoryassignment', fieldId: 'binnumber', line: j }) || '',
+            status: sub.getSublistValue({ sublistId: 'inventoryassignment', fieldId: 'inventorystatus', line: j }) || '',
+            qty: round(sub.getSublistValue({ sublistId: 'inventoryassignment', fieldId: 'quantity', line: j }))
+          });
+        }
+        const detTotal = round(line.details.reduce((a, d) => a + d.qty, 0));
+        if (line.details.length && Math.abs(detTotal - qty) > QTY_TOL) {
+          throw new JJError('JJ_DETAIL_MISMATCH', `Inventory detail (${detTotal}) does not match line quantity (${qty}) for ${line.itemText}.`);
+        }
+      }
+      lines.push(line);
+    }
+    return {
+      irId, tranId: ir.getValue({ fieldId: 'tranid' }), po: ir.getValue({ fieldId: 'createdfrom' }),
+      vendor: ir.getValue({ fieldId: 'entity' }), subsidiary: ir.getValue({ fieldId: 'subsidiary' }), lines
+    };
+  };
+
+  // ---------- Group by destination (validates routing) ----------
+  const buildGroups = (ctx, routes) => {
+    const classes = getItemClasses(ctx.lines.map((l) => l.item));
+    const groups = {};
+    ctx.lines.forEach((l) => {
+      const cls = classes[l.item];
+      if (!cls || !cls.id) throw new JJError('JJ_ITEM_NO_CLASS', `Item ${l.itemText} has no class.`);
+      const route = routes[cls.id];
+      if (!route) throw new JJError('JJ_ROUTE_MISSING', `No Class Routing record for class "${cls.text}" (item ${l.itemText}).`);
+      if (!route.transfer) return; // e.g. consumables
+      if (!route.destLoc) throw new JJError('JJ_ROUTE_INVALID', `Class Routing for "${cls.text}" has no destination location.`);
+      if (!route.destBin) throw new JJError('JJ_ROUTE_INVALID', `Class Routing for "${cls.text}" has no destination bin.`);
+      if (route.qcRequired && !route.stream) throw new JJError('JJ_ROUTE_INVALID', `Class Routing for "${cls.text}" needs a stream because QC is required.`);
+      if (!l.srcLoc) throw new JJError('JJ_NO_SOURCE_LOC', `Line for ${l.itemText} has no location.`);
+      if (l.srcLoc === route.destLoc) throw new JJError('JJ_ROUTE_INVALID', `Source and destination location are the same for ${l.itemText}.`);
+
+      let g = groups[route.destLoc];
+      if (!g) {
+        g = groups[route.destLoc] = {
+          destLoc: route.destLoc, destLocText: route.destLocText, destBin: route.destBin, destBinText: route.destBinText,
+          qcRequired: route.qcRequired, stream: route.stream, srcLoc: l.srcLoc, srcLocText: l.srcLocText, lines: [], total: 0
+        };
+      }
+      if (g.srcLoc !== l.srcLoc) throw new JJError('JJ_MULTI_SOURCE', `Lines going to ${g.destLocText} come from more than one source location.`);
+      if (g.destBin !== route.destBin || g.qcRequired !== route.qcRequired || g.stream !== route.stream) {
+        throw new JJError('JJ_ROUTE_CONFLICT', `Classes routed to ${g.destLocText} have different bin / QC / stream settings.`);
+      }
+      g.lines.push(l);
+      g.total = round(g.total + l.qty);
+    });
+    return Object.keys(groups).map((k) => groups[k]);
+  };
+
+  // ---------- Existence checks (duplicate prevention) ----------
+  const findTransfer = (irId, destLoc) => {
+    let id = '';
+    search.create({
+      type: search.Type.INVENTORY_TRANSFER,
+      filters: [[F.TX_SRC_IR, 'anyof', irId], 'AND', ['mainline', 'is', 'T'], 'AND', ['transferlocation', 'anyof', destLoc]],
+      columns: ['internalid']
+    }).run().each((r) => { id = r.id; return false; });
+    return id;
+  };
+
+  const findIrqa = (irId, destLoc) => {
+    let id = '';
+    search.create({
+      type: REC.IRQA,
+      filters: [['isinactive', 'is', 'F'], 'AND', ['custrecord_jj_irqa_ir', 'anyof', irId], 'AND', ['custrecord_jj_irqa_loc', 'anyof', destLoc]],
+      columns: ['internalid']
+    }).run().each((r) => { id = r.id; return false; });
+    return id;
+  };
+
+  const getQcMap = (irqaId) => {
+    const map = {};
+    search.create({
+      type: REC.QC,
+      filters: [['isinactive', 'is', 'F'], 'AND', ['custrecord_jj_qc_parent', 'anyof', irqaId]],
+      columns: ['custrecord_jj_qc_item', 'custrecord_jj_qc_lot', 'custrecord_jj_qc_ir_line', 'custrecord_jj_qc_qty']
+    }).run().each((r) => {
+      const key = `${r.getValue('custrecord_jj_qc_item')}|${r.getValue('custrecord_jj_qc_lot') || ''}|${r.getValue('custrecord_jj_qc_ir_line')}`;
+      map[key] = { id: r.id, qty: round(r.getValue('custrecord_jj_qc_qty')) };
+      return true;
+    });
+    return map;
+  };
+
+  // ---------- Stock ----------
+  const getOnHand = (loc, item, lotId, bin, status) => {
+    if (!lotId && !bin) return null; // not bin / lot tracked: NetSuite validates on save
+    const filters = [['item', 'anyof', item], 'AND', ['location', 'anyof', loc]];
+    if (lotId) filters.push('AND', ['inventorynumber', 'anyof', lotId]);
+    if (bin) filters.push('AND', ['binnumber', 'anyof', bin]);
+    if (status) filters.push('AND', ['status', 'anyof', status]);
+    let total = 0;
+    search.create({ type: 'inventorybalance', filters, columns: [search.createColumn({ name: 'onhand' })] })
+      .run().each((r) => { total += Number(r.getValue('onhand')) || 0; return true; });
+    return round(total);
+  };
+
+  const assertOnHand = (group) => {
+    const need = {};
+    group.lines.forEach((l) => l.details.forEach((d) => {
+      if (!d.lotId && !d.bin) return;
+      const key = [l.item, d.lotId, d.bin, d.status].join('|');
+      need[key] = need[key] || { item: l.item, itemText: l.itemText, lot: d.lotId, lotText: d.lotText, bin: d.bin, binText: d.binText, status: d.status, qty: 0 };
+      need[key].qty = round(need[key].qty + d.qty);
+    }));
+    Object.keys(need).forEach((k) => {
+      const n = need[k];
+      const have = getOnHand(group.srcLoc, n.item, n.lot, n.bin, n.status);
+      if (have !== null && have + QTY_TOL < n.qty) {
+        throw new JJError('JJ_XFER_NO_STOCK',
+          `Not enough stock in ${group.srcLocText} / ${n.binText || 'no bin'} for ${n.itemText}${n.lotText ? ' lot ' + n.lotText : ''}: need ${n.qty}, on hand ${have}.`);
+      }
+    });
+  };
+
+  // ---------- Create standard Inventory Transfer ----------
+  const createTransfer = (ctx, group) => {
+    const tx = record.create({ type: record.Type.INVENTORY_TRANSFER, isDynamic: true });
+    if (runtime.isFeatureInEffect({ feature: 'SUBSIDIARIES' }) && ctx.subsidiary) {
+      tx.setValue({ fieldId: 'subsidiary', value: ctx.subsidiary });
+    }
+    tx.setValue({ fieldId: 'location', value: group.srcLoc });
+    tx.setValue({ fieldId: 'transferlocation', value: group.destLoc });
+    tx.setValue({ fieldId: 'memo', value: `Transfer to inspection - Item Receipt ${ctx.tranId}` });
+    tx.setValue({ fieldId: F.TX_SRC_IR, value: ctx.irId });
+    tx.setValue({ fieldId: F.TX_STEP, value: QA_STEP.LOCATION_TRANSFER });
+    tx.setValue({ fieldId: F.TX_SYS, value: true });
+
+    group.lines.forEach((l) => {
+      tx.selectNewLine({ sublistId: 'inventory' });
+      tx.setCurrentSublistValue({ sublistId: 'inventory', fieldId: 'item', value: l.item });
+      tx.setCurrentSublistValue({ sublistId: 'inventory', fieldId: 'adjustqtyby', value: l.qty });
+      if (l.details.some((d) => d.lotId || d.bin)) {
+        const sub = tx.getCurrentSublistSubrecord({ sublistId: 'inventory', fieldId: 'inventorydetail' });
+        l.details.forEach((d) => {
+          sub.selectNewLine({ sublistId: 'inventoryassignment' });
+          if (d.lotId) sub.setCurrentSublistValue({ sublistId: 'inventoryassignment', fieldId: 'issueinventorynumber', value: d.lotId });
+          if (d.bin) sub.setCurrentSublistValue({ sublistId: 'inventoryassignment', fieldId: 'binnumber', value: d.bin });
+          sub.setCurrentSublistValue({ sublistId: 'inventoryassignment', fieldId: 'tobinnumber', value: group.destBin });
+          if (d.status) sub.setCurrentSublistValue({ sublistId: 'inventoryassignment', fieldId: 'inventorystatus', value: d.status });
+          sub.setCurrentSublistValue({ sublistId: 'inventoryassignment', fieldId: 'quantity', value: d.qty });
+          sub.commitLine({ sublistId: 'inventoryassignment' });
+        });
+      }
+      tx.commitLine({ sublistId: 'inventory' });
+    });
+    return String(tx.save());
+  };
+
+  const linkTransfer = (xferId, irqaId) => {
+    const cur = search.lookupFields({ type: search.Type.INVENTORY_TRANSFER, id: xferId, columns: [F.TX_IRQA] });
+    if (cur[F.TX_IRQA] && cur[F.TX_IRQA].length) return;
+    record.submitFields({
+      type: record.Type.INVENTORY_TRANSFER, id: xferId,
+      values: { [F.TX_IRQA]: irqaId }, options: { enableSourcing: false, ignoreMandatoryFields: true }
+    });
+  };
+
+  // ---------- IR-QA and QC ----------
+  const createIrqa = (ctx, group, xferId) => {
+    const r = record.create({ type: REC.IRQA });
+    r.setValue({ fieldId: 'custrecord_jj_irqa_ir', value: ctx.irId });
+    if (ctx.po) r.setValue({ fieldId: 'custrecord_jj_irqa_po', value: ctx.po });
+    if (ctx.vendor) r.setValue({ fieldId: 'custrecord_jj_irqa_vendor', value: ctx.vendor });
+    if (ctx.subsidiary) r.setValue({ fieldId: 'custrecord_jj_irqa_sub', value: ctx.subsidiary });
+    r.setValue({ fieldId: 'custrecord_jj_irqa_stream', value: group.stream });
+    r.setValue({ fieldId: 'custrecord_jj_irqa_loc', value: group.destLoc });
+    r.setValue({ fieldId: 'custrecord_jj_irqa_xfer', value: xferId });
+    r.setValue({ fieldId: 'custrecord_jj_irqa_status', value: IRQA_STATUS.OPEN });
+    return String(r.save());
+  };
+
+  const buildQcDemands = (group) => {
+    const map = {};
+    group.lines.forEach((l) => {
+      const dets = l.details.length ? l.details : [{ lotId: '', qty: l.qty }];
+      dets.forEach((d) => {
+        const key = `${l.item}|${d.lotId || ''}|${l.lineKey}`;
+        map[key] = map[key] || { key, item: l.item, lot: d.lotId || '', lineKey: l.lineKey, qty: 0 };
+        map[key].qty = round(map[key].qty + d.qty);
+      });
+    });
+    return Object.keys(map).map((k) => map[k]);
+  };
+
+  const ensureQcs = (irqaId, group) => {
+    const demands = buildQcDemands(group);
+    const existing = getQcMap(irqaId);
+    let created = 0;
+    demands.forEach((d) => {
+      if (existing[d.key]) return;
+      checkGovernance();
+      const r = record.create({ type: REC.QC });
+      r.setValue({ fieldId: 'custrecord_jj_qc_parent', value: irqaId });
+      r.setValue({ fieldId: 'custrecord_jj_qc_item', value: d.item });
+      if (d.lot) r.setValue({ fieldId: 'custrecord_jj_qc_lot', value: d.lot });
+      r.setValue({ fieldId: 'custrecord_jj_qc_ir_line', value: d.lineKey });
+      r.setValue({ fieldId: 'custrecord_jj_qc_qty', value: d.qty });
+      r.setValue({ fieldId: 'custrecord_jj_qc_status', value: QC_STATUS.READY });
+      existing[d.key] = { id: String(r.save()), qty: d.qty };
+      created++;
+    });
+    const have = round(Object.keys(existing).reduce((a, k) => a + existing[k].qty, 0));
+    const want = round(demands.reduce((a, d) => a + d.qty, 0));
+    if (Math.abs(have - want) > QTY_TOL) {
+      throw new JJError('JJ_QC_QTY_MISMATCH', `QC quantity (${have}) does not match the transferred quantity (${want}).`);
+    }
+    return created;
+  };
+
+  // ---------- One destination: each step creates only what is missing ----------
+  const processGroup = (ctx, group) => {
+    checkGovernance();
+    const out = { dest: group.destLocText, transferId: '', transferCreated: false, irqaId: '', irqaCreated: false, qcCreated: 0 };
+
+    out.transferId = findTransfer(ctx.irId, group.destLoc);
+    if (!out.transferId) {
+      assertOnHand(group); // only when the transfer is still to be made
+      out.transferId = createTransfer(ctx, group);
+      out.transferCreated = true;
+      log.audit('Inventory Transfer created', `IR ${ctx.irId} -> ${group.destLocText}: ${out.transferId}`);
+    }
+
+    if (group.qcRequired) {
+      out.irqaId = findIrqa(ctx.irId, group.destLoc);
+      if (!out.irqaId) {
+        out.irqaId = createIrqa(ctx, group, out.transferId);
+        out.irqaCreated = true;
+      }
+      linkTransfer(out.transferId, out.irqaId);
+      out.qcCreated = ensureQcs(out.irqaId, group);
+    }
+    return out;
+  };
+
+  // ---------- Main entry ----------
+  const processReceipt = (irId) => {
+    acquireLock(irId); // throws before touching the status if busy / not eligible
+    const results = [];
+    const errors = [];
+    let groupsFound = 0;
+    try {
+      const ctx = loadReceipt(irId);
+      const groups = buildGroups(ctx, getRoutes());
+      groupsFound = groups.length;
+      groups.forEach((g) => {
+        try {
+          results.push(processGroup(ctx, g));
+        } catch (e) {
+          log.error(`Group failed: IR ${irId} -> ${g.destLocText}`, e.message || e);
+          errors.push(`${g.destLocText}: ${e.message || e}`);
+        }
+      });
+    } catch (e) {
+      log.error(`Validation failed: IR ${irId}`, e.message || e);
+      errors.push(e.message || String(e));
+    }
+
+    if (errors.length) {
+      setStatus(irId, XFER.FAILED, errors.join('\n'));
+      return { success: false, errors, results };
+    }
+    setStatus(irId, groupsFound ? XFER.TRANSFERRED : XFER.NOT_REQUIRED, '');
+    return { success: true, errors: [], results };
+  };
+
+  // ---------- Preview for the Suitelet GET ----------
+  const getPreview = (irId) => {
+    const s = getStatus(irId);
+    const out = { status: s.status, lastError: s.error, tranId: '', rows: [], error: '' };
+    try {
+      const ctx = loadReceipt(irId);
+      out.tranId = ctx.tranId;
+      buildGroups(ctx, getRoutes()).forEach((g) => {
+        const done = !!findTransfer(irId, g.destLoc);
+        g.lines.forEach((l) => {
+          const dets = l.details.length ? l.details : [{ lotText: '', binText: '', bin: '', lotId: '', status: '', qty: l.qty }];
+          dets.forEach((d) => {
+            const have = done ? null : getOnHand(g.srcLoc, l.item, d.lotId, d.bin, d.status);
+            out.rows.push({
+              dest: g.destLocText, item: l.itemText, lot: d.lotText, qty: d.qty,
+              fromBin: d.binText, toBin: g.destBinText, onHand: have === null ? '' : have,
+              state: done ? 'Already transferred' : (have !== null && have + QTY_TOL < d.qty ? 'Insufficient stock' : 'Ready')
+            });
+          });
+        });
+      });
+    } catch (e) {
+      out.error = e.message || String(e);
+    }
+    return out;
+  };
+
+  return {
+    F, XFER, JJError, esc, isAuthorized, isAdmin, getStatus, receiptNeedsTransfer,
+    processReceipt, getPreview, resetStuck
+  };
+});
