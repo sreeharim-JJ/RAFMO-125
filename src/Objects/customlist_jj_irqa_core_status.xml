@@ -1,0 +1,39 @@
+<customlist scriptid="customlist_jj_irqa_core_status">
+  <description></description>
+  <isinactive>F</isinactive>
+  <ismatrixoption>F</ismatrixoption>
+  <isordered>T</isordered>
+  <name>IR-QA Core Status</name>
+  <customvalues>
+    <customvalue scriptid="val_35087_12544122_sb1_858">
+      <abbreviation>Q</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Open</value>
+    </customvalue>
+    <customvalue scriptid="val_35088_12544122_sb1_235">
+      <abbreviation>Q</abbreviation>
+      <isinactive>F</isinactive>
+      <value>QA In Progress</value>
+    </customvalue>
+    <customvalue scriptid="val_35089_12544122_sb1_228">
+      <abbreviation>R</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Recheck In Progress</value>
+    </customvalue>
+    <customvalue scriptid="val_35090_12544122_sb1_339">
+      <abbreviation>C</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Completed</value>
+    </customvalue>
+    <customvalue scriptid="val_35091_12544122_sb1_589">
+      <abbreviation>C</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Closed</value>
+    </customvalue>
+    <customvalue scriptid="val_35510_12544122_sb1_600">
+      <abbreviation>C</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Cancelled</value>
+    </customvalue>
+  </customvalues>
+</customlist>

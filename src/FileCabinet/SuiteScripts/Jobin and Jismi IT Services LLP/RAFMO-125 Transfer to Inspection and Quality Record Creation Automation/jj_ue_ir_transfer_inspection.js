@@ -2,10 +2,36 @@
  * @NApiVersion 2.1
  * @NScriptType UserEventScript
  * @NModuleScope SameAccount
- * @description Button, eligibility, status initialisation and lock after transfer.
+ * *********************************************************************************************************************************
+ *
+ * Rafmoh Bullion NS IN
+ *
+ * RAFMO-125 : Item Receipt – Transfer to Inspection and Quality Record Creation Automation
+ *
+ * *********************************************************************************************************************************
+ *
+ * Author : Jobin and Jismi
+ *
+ * Date Created : 2-December-2026
+ *
+ * COPYRIGHT © 2026 Jobin & Jismi IT Services LLP.
+ * All rights reserved. This script is a proprietary product of Jobin & Jismi IT Services LLP and is protected by copyright
+ * law and international treaties. Unauthorized reproduction or distribution of this script, or any portion of it,
+ * may result in severe civil and criminal penalties and will be prosecuted to the maximum extent possible under law.
+ *
+ * Description : Item Receipt user event script that controls the Transfer to Inspection button, status initialisation and record lock.
+ *               On view (beforeLoad) it adds the "Transfer to Inspection" button for authorized users when the status is
+ *               Pending or Failed, and shows the last error on the form when the status is Failed.
+ *               On create / copy / edit (beforeSubmit) it checks the received lines against Class Routing and sets the
+ *               transfer status to Pending or Not Required. Statuses Processing, Transferred and Failed are kept as they are.
+ *               A routing lookup problem never blocks the receipt save; it is written to the Execution Log.         
+ * REVISION HISTORY :
+ *
+ * @version 1.0 RAFMO-125 : 2-December-2026 : Created the initial build by JJ0494
+ * *********************************************************************************************************************************
  */
-define(['N/ui/serverWidget', 'N/ui/message', 'N/runtime', 'N/error', './jj_cm_ir_transfer_inspection'],
-  (serverWidget, message, runtime, error, cm) => {
+define(['N/ui/serverWidget', 'N/ui/message', 'N/runtime', 'N/error', 'N/log', './jj_cm_ir_transfer_inspection'],
+  (serverWidget, message, runtime, error, log, cm) => {
 
     const beforeLoad = (context) => {
       if (context.type !== context.UserEventType.VIEW) return;
@@ -13,7 +39,17 @@ define(['N/ui/serverWidget', 'N/ui/message', 'N/runtime', 'N/error', './jj_cm_ir
 
       const status = String(context.newRecord.getValue({ fieldId: cm.F.IR_STATUS }) || '');
       const eligible = status === cm.XFER.PENDING || status === cm.XFER.FAILED;
-      if (!eligible || !cm.isAuthorized()) return;
+      const authorized = cm.isAuthorized();
+      if (!eligible || !authorized) {
+        let statusText = '';
+        try { statusText = context.newRecord.getText({ fieldId: cm.F.IR_STATUS }); } catch (e) { /* log only */ }
+        log.audit('Transfer button hidden', JSON.stringify({
+          irId: context.newRecord.id, statusValue: status, statusText,
+          expectedPendingId: cm.XFER.PENDING, expectedFailedId: cm.XFER.FAILED,
+          eligible, authorized, role: runtime.getCurrentUser().role
+        }));
+        return;
+      }
 
       if (status === cm.XFER.FAILED) {
         try {
@@ -56,10 +92,17 @@ define(['N/ui/serverWidget', 'N/ui/message', 'N/runtime', 'N/error', './jj_cm_ir
         if (context.type === T.COPY) current = '';
         const keep = [cm.XFER.PROCESSING, cm.XFER.TRANSFERRED, cm.XFER.FAILED];
         if (keep.includes(current)) return;
-        context.newRecord.setValue({
-          fieldId: cm.F.IR_STATUS,
-          value: cm.receiptNeedsTransfer(context.newRecord) ? cm.XFER.PENDING : cm.XFER.NOT_REQUIRED
-        });
+        let needs;
+        try {
+          needs = cm.receiptNeedsTransfer(context.newRecord);
+        } catch (e) {
+          // Do not block the receipt because of a routing lookup problem; the error is in the Execution Log.
+          log.error('Transfer status check failed', e.message || e);
+          return;
+        }
+        const next = needs ? cm.XFER.PENDING : cm.XFER.NOT_REQUIRED;
+        log.audit('IR transfer status set', `${context.type}: "${current}" -> "${next}" (${needs ? 'Pending' : 'Not required'})`);
+        context.newRecord.setValue({ fieldId: cm.F.IR_STATUS, value: next });
         context.newRecord.setValue({ fieldId: cm.F.IR_ERROR, value: '' });
       }
     };

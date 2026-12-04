@@ -1,0 +1,19 @@
+<customlist scriptid="customlist_jj_stream">
+  <description></description>
+  <isinactive>F</isinactive>
+  <ismatrixoption>F</ismatrixoption>
+  <isordered>T</isordered>
+  <name>IR-QA Stream</name>
+  <customvalues>
+    <customvalue scriptid="val_35527_12544122_sb1_257">
+      <abbreviation>D</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Diamond</value>
+    </customvalue>
+    <customvalue scriptid="val_35528_12544122_sb1_463">
+      <abbreviation>F</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Findings</value>
+    </customvalue>
+  </customvalues>
+</customlist>

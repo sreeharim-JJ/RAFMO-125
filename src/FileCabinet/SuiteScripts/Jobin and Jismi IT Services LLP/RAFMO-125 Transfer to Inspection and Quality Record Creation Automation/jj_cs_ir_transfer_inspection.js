@@ -2,6 +2,33 @@
  * @NApiVersion 2.1
  * @NScriptType ClientScript
  * @NModuleScope SameAccount
+ * 
+ * *********************************************************************************************************************************
+ *
+ * Rafmoh Bullion NS IN
+ *
+ * RAFMO-125 : Item Receipt – Transfer to Inspection and Quality Record Creation Automation
+ *
+ * *********************************************************************************************************************************
+ *
+ * Author : Jobin and Jismi
+ *
+ * Date Created : 2-December-2026
+ *
+ * COPYRIGHT © 2026 Jobin & Jismi IT Services LLP.
+ * All rights reserved. This script is a proprietary product of Jobin & Jismi IT Services LLP and is protected by copyright
+ * law and international treaties. Unauthorized reproduction or distribution of this script, or any portion of it,
+ * may result in severe civil and criminal penalties and will be prosecuted to the maximum extent possible under law.
+ *
+ * Description : Client script for the Item Receipt button and the Transfer to Inspection Suitelet form.
+ *               onTransfer: disables the button and opens the Suitelet preview for the Item Receipt.
+ *               saveRecord: on the Suitelet form, asks for confirmation (transfer or reset) and blocks a second submit
+ *               while the request is being processed.
+ *               goBack: returns from the Suitelet to the Item Receipt record.
+ * REVISION HISTORY :
+ *
+ * @version 1.0 RAFMO-125 : 2-December-2026 : Created the initial build by JJ0494
+ * *********************************************************************************************************************************
  */
 define(['N/url', 'N/currentRecord'], (url, currentRecord) => {
 

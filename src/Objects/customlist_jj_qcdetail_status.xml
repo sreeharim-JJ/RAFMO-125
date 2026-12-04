@@ -1,0 +1,44 @@
+<customlist scriptid="customlist_jj_qcdetail_status">
+  <description></description>
+  <isinactive>F</isinactive>
+  <ismatrixoption>F</ismatrixoption>
+  <isordered>T</isordered>
+  <name>QC Detail Status</name>
+  <customvalues>
+    <customvalue scriptid="val_35104_12544122_sb1_770">
+      <abbreviation>A</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Assigned</value>
+    </customvalue>
+    <customvalue scriptid="val_35105_12544122_sb1_196">
+      <abbreviation>I</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Issued</value>
+    </customvalue>
+    <customvalue scriptid="val_35106_12544122_sb1_634">
+      <abbreviation>R</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Entered</value>
+    </customvalue>
+    <customvalue scriptid="val_35107_12544122_sb1_180">
+      <abbreviation>R</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Accepted</value>
+    </customvalue>
+    <customvalue scriptid="val_35108_12544122_sb1_118">
+      <abbreviation>Q</abbreviation>
+      <isinactive>F</isinactive>
+      <value>QA Sampled</value>
+    </customvalue>
+    <customvalue scriptid="val_35519_12544122_sb1_706">
+      <abbreviation>C</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Closed</value>
+    </customvalue>
+    <customvalue scriptid="val_35520_12544122_sb1_143">
+      <abbreviation>C</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Cancelled</value>
+    </customvalue>
+  </customvalues>
+</customlist>

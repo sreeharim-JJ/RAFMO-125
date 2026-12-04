@@ -2,8 +2,36 @@
  * @NApiVersion 2.1
  * @NScriptType Suitelet
  * @NModuleScope SameAccount
- * @description GET: preview of lines by destination. POST: run the transfer (retry safe) and show the result.
+ * 
+ * *********************************************************************************************************************************
+ *
+ * Rafmoh Bullion NS IN
+ *
+ * RAFMO-125 : Item Receipt – Transfer to Inspection and Quality Record Creation Automation
+ *
+ * *********************************************************************************************************************************
+ *
+ * Author : Jobin and Jismi
+ *
+ * Date Created : 2-December-2026
+ *
+ * COPYRIGHT © 2026 Jobin & Jismi IT Services LLP.
+ * All rights reserved. This script is a proprietary product of Jobin & Jismi IT Services LLP and is protected by copyright
+ * law and international treaties. Unauthorized reproduction or distribution of this script, or any portion of it,
+ * may result in severe civil and criminal penalties and will be prosecuted to the maximum extent possible under law.
+ *
+ * Description : Suitelet that runs the Transfer to Inspection process for an Item Receipt.
+ *               GET shows a preview of the inventory to be transferred (destination, item, lot, quantity, from bin, to bin,
+ *               source on-hand, state) together with any error, Processing or Already Transferred message.
+ *               POST (after confirmation) creates the Inventory Transfer, IR-QA and QC records per destination and shows
+ *               the result, including what was created or already existed. If a step fails, the completed work is listed
+ *               and is not repeated when the transfer is run again.
+ * REVISION HISTORY :
+ *
+ * @version 1.0 RAFMO-125 : 2-December-2026 : Created the initial build by JJ0494
+ * *********************************************************************************************************************************
  */
+
 define(['N/ui/serverWidget', 'N/url', 'N/log', './jj_cm_ir_transfer_inspection'],
   (serverWidget, url, log, cm) => {
 

@@ -1,0 +1,29 @@
+<customlist scriptid="customlist_jj_qc_stage">
+  <description></description>
+  <isinactive>F</isinactive>
+  <ismatrixoption>F</ismatrixoption>
+  <isordered>T</isordered>
+  <name>QC Stage</name>
+  <customvalues>
+    <customvalue scriptid="val_35521_12544122_sb1_161">
+      <abbreviation>S</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Source Bin</value>
+    </customvalue>
+    <customvalue scriptid="val_35522_12544122_sb1_691">
+      <abbreviation>Q</abbreviation>
+      <isinactive>F</isinactive>
+      <value>QC Bin</value>
+    </customvalue>
+    <customvalue scriptid="val_35523_12544122_sb1_865">
+      <abbreviation>Q</abbreviation>
+      <isinactive>F</isinactive>
+      <value>QA Bin</value>
+    </customvalue>
+    <customvalue scriptid="val_35524_12544122_sb1_797">
+      <abbreviation>C</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Completed</value>
+    </customvalue>
+  </customvalues>
+</customlist>

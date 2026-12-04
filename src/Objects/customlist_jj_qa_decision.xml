@@ -1,0 +1,24 @@
+<customlist scriptid="customlist_jj_qa_decision">
+  <description></description>
+  <isinactive>F</isinactive>
+  <ismatrixoption>F</ismatrixoption>
+  <isordered>T</isordered>
+  <name>QA Decision</name>
+  <customvalues>
+    <customvalue scriptid="val_35114_12544122_sb1_338">
+      <abbreviation>P</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Pending </value>
+    </customvalue>
+    <customvalue scriptid="val_35115_12544122_sb1_624">
+      <abbreviation>A</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Accepted</value>
+    </customvalue>
+    <customvalue scriptid="val_35116_12544122_sb1_232">
+      <abbreviation>R</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Recheck</value>
+    </customvalue>
+  </customvalues>
+</customlist>

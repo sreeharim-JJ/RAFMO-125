@@ -1,0 +1,19 @@
+<customlist scriptid="customlist_jj_recheck_scope">
+  <description></description>
+  <isinactive>F</isinactive>
+  <ismatrixoption>F</ismatrixoption>
+  <isordered>T</isordered>
+  <name>QC Recheck Scope</name>
+  <customvalues>
+    <customvalue scriptid="val_35531_12544122_sb1_419">
+      <abbreviation>F</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Full</value>
+    </customvalue>
+    <customvalue scriptid="val_35532_12544122_sb1_223">
+      <abbreviation>V</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Verifier-wise</value>
+    </customvalue>
+  </customvalues>
+</customlist>

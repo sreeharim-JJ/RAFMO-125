@@ -1,0 +1,44 @@
+<customlist scriptid="customlist_jj_qa_step">
+  <description></description>
+  <isinactive>F</isinactive>
+  <ismatrixoption>F</ismatrixoption>
+  <isordered>T</isordered>
+  <name>QA Step</name>
+  <customvalues>
+    <customvalue scriptid="val_35539_12544122_sb1_818">
+      <abbreviation>L</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Location transfer</value>
+    </customvalue>
+    <customvalue scriptid="val_35540_12544122_sb1_627">
+      <abbreviation>I</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Issue to QC</value>
+    </customvalue>
+    <customvalue scriptid="val_35541_12544122_sb1_787">
+      <abbreviation>Q</abbreviation>
+      <isinactive>F</isinactive>
+      <value>QC to QA</value>
+    </customvalue>
+    <customvalue scriptid="val_35542_12544122_sb1_124">
+      <abbreviation>R</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Recheck</value>
+    </customvalue>
+    <customvalue scriptid="val_35543_12544122_sb1_474">
+      <abbreviation>t</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Status change</value>
+    </customvalue>
+    <customvalue scriptid="val_35544_12544122_sb1_302">
+      <abbreviation>R</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Result transfer</value>
+    </customvalue>
+    <customvalue scriptid="val_35545_12544122_sb1_789">
+      <abbreviation>R</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Return transfer</value>
+    </customvalue>
+  </customvalues>
+</customlist>
