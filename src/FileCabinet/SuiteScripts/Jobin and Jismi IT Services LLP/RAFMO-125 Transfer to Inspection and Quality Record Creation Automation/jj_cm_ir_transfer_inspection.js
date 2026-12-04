@@ -284,10 +284,6 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       );
 
 
-      // IR values: actual transaction fields, not the line index i
-      line.irLine = String(ir.getSublistValue({ sublistId: 'item', fieldId: 'line', line: i }) || '');
-      line.irLineUniqueKey = String(ir.getSublistValue({ sublistId: 'item', fieldId: 'lineuniquekey', line: i }) || '');
-
       // PO values: the IR line's orderline is the PO line number
       line.poLine = '';
       line.poLineUniqueKey = '';
