@@ -46,6 +46,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
  
   // Internal IDs of custom list values. Custom lists number values 1..n in creation order; verify.
   const XFER = { NOT_REQUIRED: '1', PENDING: '2', PROCESSING: '3', TRANSFERRED: '4', FAILED: '5' };
+  // New QC source-line fields (RAFMO-125 requirement update). Confirm these IDs against the account.
+  const QC_SRC = {
+    PO_LINE: 'custrecord_jj_qc_po_line', PO_LINE_KEY: 'custrecord_jj_qc_po_line_ukey',
+    IR_LINE: 'custrecord_jj_qc_ir_line_no', IR_LINE_KEY: 'custrecord_jj_qc_ir_line_ukey'
+  };
   const IRQA_STATUS = { OPEN: '1' };
   const QC_STATUS = { READY: '9' };
   const QA_STEP = { LOCATION_TRANSFER: '1' };
@@ -231,8 +236,31 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     return id;
   };
  
-  const loadReceipt = (irId) => {
+  // Loads the Created From record only when it is a Purchase Order; otherwise returns null.
+  const loadCreatedFromPo = (createdFrom) => {
+    if (!createdFrom) return null;
+    const t = search.lookupFields({ type: search.Type.TRANSACTION, id: createdFrom, columns: ['type'] }).type;
+    if (!t || !t.length || t[0].value !== 'PurchOrd') return null;
+    return record.load({ type: record.Type.PURCHASE_ORDER, id: createdFrom });
+  };
+  const getIrLineKeys = (irId) => {
+    const map = {};
+    search.create({
+      type: search.Type.ITEM_RECEIPT,
+      filters: [['internalid', 'anyof', irId], 'AND', ['mainline', 'is', 'F']],
+      columns: ['line', 'lineuniquekey']
+    }).run().each((r) => {
+      const ln = String(r.getValue('line') || '');
+      const ukey = String(r.getValue('lineuniquekey') || '');
+      if (ln) map[ln] = ukey;
+      return true;
+    });
+    return map;
+  };
+    const loadReceipt = (irId) => {
     const ir = record.load({ type: record.Type.ITEM_RECEIPT, id: irId });
+    const irLineKeys = getIrLineKeys(irId);
+    const poRec = loadCreatedFromPo(ir.getValue({ fieldId: 'createdfrom' }));
     const lines = [];
     const n = ir.getLineCount({ sublistId: 'item' });
     for (let i = 0; i < n; i++) {
@@ -242,12 +270,38 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       const line = {
         item: String(ir.getSublistValue({ sublistId: 'item', fieldId: 'item', line: i })),
         itemText: ir.getSublistText({ sublistId: 'item', fieldId: 'item', line: i }),
-        lineKey: String(ir.getSublistValue({ sublistId: 'item', fieldId: 'lineuniquekey', line: i }) || i),
         srcLoc: String(ir.getSublistValue({ sublistId: 'item', fieldId: 'location', line: i }) ||
           ir.getValue({ fieldId: 'location' }) || ''),
         srcLocText: ir.getSublistText({ sublistId: 'item', fieldId: 'location', line: i }),
         qty, details: []
       };
+
+      // IR values: fetch line from sublist, and lineuniquekey from sublist or transaction search
+      line.irLine = String(ir.getSublistValue({ sublistId: 'item', fieldId: 'line', line: i }) || '');
+      line.irLineUniqueKey = String(
+        ir.getSublistValue({ sublistId: 'item', fieldId: 'lineuniquekey', line: i }) ||
+        irLineKeys[line.irLine] || ''
+      );
+
+
+      // IR values: actual transaction fields, not the line index i
+      line.irLine = String(ir.getSublistValue({ sublistId: 'item', fieldId: 'line', line: i }) || '');
+      line.irLineUniqueKey = String(ir.getSublistValue({ sublistId: 'item', fieldId: 'lineuniquekey', line: i }) || '');
+
+      // PO values: the IR line's orderline is the PO line number
+      line.poLine = '';
+      line.poLineUniqueKey = '';
+      if (poRec) {
+        const orderLine = ir.getSublistValue({ sublistId: 'item', fieldId: 'orderline', line: i });
+        const poLineIndex = orderLine ? poRec.findSublistLineWithValue({ sublistId: 'item', fieldId: 'line', value: orderLine }) : -1;
+        if (poLineIndex >= 0) {
+          line.poLine = String(poRec.getSublistValue({ sublistId: 'item', fieldId: 'line', line: poLineIndex }) || '');
+          line.poLineUniqueKey = String(poRec.getSublistValue({ sublistId: 'item', fieldId: 'lineuniquekey', line: poLineIndex }) || '');
+        } else {
+          log.error('PO line not found', `IR ${irId} line ${line.irLine}: no PO line matches orderline "${orderLine}".`);
+        }
+      }
+
       let sub = null;
       try { sub = ir.getSublistSubrecord({ sublistId: 'item', fieldId: 'inventorydetail', line: i }); } catch (e) { sub = null; }
       if (sub) {
@@ -332,19 +386,20 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     return id;
   };
  
-  const getQcMap = (irqaId) => {
+    const getQcMap = (irqaId) => {
     const map = {};
     search.create({
       type: REC.QC,
       filters: [['isinactive', 'is', 'F'], 'AND', ['custrecord_jj_qc_parent', 'anyof', irqaId]],
-      columns: ['custrecord_jj_qc_item', 'custrecord_jj_qc_lot', 'custrecord_jj_qc_ir_line', 'custrecord_jj_qc_qty']
+      columns: ['custrecord_jj_qc_item', 'custrecord_jj_qc_lot', QC_SRC.IR_LINE_KEY, 'custrecord_jj_qc_qty']
     }).run().each((r) => {
-      const key = `${r.getValue('custrecord_jj_qc_item')}|${r.getValue('custrecord_jj_qc_lot') || ''}|${r.getValue('custrecord_jj_qc_ir_line')}`;
+      const key = `${r.getValue('custrecord_jj_qc_item')}|${r.getValue('custrecord_jj_qc_lot') || ''}|${r.getValue(QC_SRC.IR_LINE_KEY) || ''}`;
       map[key] = { id: r.id, qty: round(r.getValue('custrecord_jj_qc_qty')) };
       return true;
     });
     return map;
   };
+
  
   // ---------- Stock ----------
   const getOnHand = (loc, item, lotId, bin, status) => {
@@ -491,18 +546,22 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     }
   };
  
-  const buildQcDemands = (group) => {
+    const buildQcDemands = (group) => {
     const map = {};
     group.lines.forEach((l) => {
       const dets = l.details.length ? l.details : [{ lotId: '', qty: l.qty }];
       dets.forEach((d) => {
-        const key = `${l.item}|${d.lotId || ''}|${l.lineKey}`;
-        map[key] = map[key] || { key, item: l.item, lot: d.lotId || '', lineKey: l.lineKey, qty: 0 };
+        const key = `${l.item}|${d.lotId || ''}|${l.irLineUniqueKey}`;
+        map[key] = map[key] || {
+          key, item: l.item, lot: d.lotId || '', qty: 0,
+          irLine: l.irLine, irLineUniqueKey: l.irLineUniqueKey, poLine: l.poLine, poLineUniqueKey: l.poLineUniqueKey
+        };
         map[key].qty = round(map[key].qty + d.qty);
       });
     });
     return Object.keys(map).map((k) => map[k]);
   };
+
  
   const ensureQcs = (irqaId, group) => {
     const demands = buildQcDemands(group);
@@ -512,11 +571,15 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       if (existing[d.key]) return;
       checkGovernance();
       const r = record.create({ type: REC.QC });
-      setNameIfPresent(r, `QC ${irqaId} - ${d.item}${d.lot ? ' - ' + d.lot : ''} - L${d.lineKey}`);
+      setNameIfPresent(r, `QC ${irqaId} - ${d.item}${d.lot ? ' - ' + d.lot : ''} - L${d.irLine}`);
       r.setValue({ fieldId: 'custrecord_jj_qc_parent', value: irqaId });
       r.setValue({ fieldId: 'custrecord_jj_qc_item', value: d.item });
       if (d.lot) r.setValue({ fieldId: 'custrecord_jj_qc_lot', value: d.lot });
-      r.setValue({ fieldId: 'custrecord_jj_qc_ir_line', value: d.lineKey });
+      r.setValue({ fieldId: 'custrecord_jj_qc_ir_line', value: d.irLine });
+      r.setValue({ fieldId: QC_SRC.PO_LINE, value: d.poLine });
+      r.setValue({ fieldId: QC_SRC.PO_LINE_KEY, value: d.poLineUniqueKey });
+      r.setValue({ fieldId: QC_SRC.IR_LINE, value: d.irLine });
+      r.setValue({ fieldId: QC_SRC.IR_LINE_KEY, value: d.irLineUniqueKey });
       r.setValue({ fieldId: 'custrecord_jj_qc_qty', value: d.qty });
       r.setValue({ fieldId: 'custrecord_jj_qc_status', value: QC_STATUS.READY });
       let qcId;
