@@ -9,16 +9,16 @@
   <scriptfile>[/SuiteScripts/Jobin and Jismi IT Services LLP/RAFMO-125 Transfer to Inspection and Quality Record Creation Automation/jj_sl_ir_transfer_inspection.js]</scriptfile>
   <scriptdeployments>
     <scriptdeployment scriptid="customdeploy_jj_sl_ir_transfer_inspectio">
-      <allemployees>F</allemployees>
+      <allemployees>T</allemployees>
       <allpartners>F</allpartners>
-      <allroles>F</allroles>
+      <allroles>T</allroles>
       <audslctrole></audslctrole>
       <eventtype></eventtype>
       <isdeployed>T</isdeployed>
       <isonline>F</isonline>
-      <loglevel>DEBUG</loglevel>
-      <runasrole></runasrole>
-      <status>TESTING</status>
+      <loglevel>ERROR</loglevel>
+      <runasrole>ADMINISTRATOR</runasrole>
+      <status>RELEASED</status>
       <title>JJ SL IR TRANSFER</title>
     </scriptdeployment>
   </scriptdeployments>

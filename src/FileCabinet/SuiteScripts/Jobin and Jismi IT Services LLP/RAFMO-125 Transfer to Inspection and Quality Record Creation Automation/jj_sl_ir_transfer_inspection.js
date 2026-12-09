@@ -21,6 +21,7 @@
  * may result in severe civil and criminal penalties and will be prosecuted to the maximum extent possible under law.
  *
  * Description : Suitelet that runs the Transfer to Inspection process for an Item Receipt.
+ *               It works only for Item Receipts that use form 355 or 357; any other form is refused.
  *               GET shows a preview of the inventory to be transferred (destination, item, lot, quantity, from bin, to bin,
  *               source on-hand, state) together with any error, Processing or Already Transferred message.
  *               POST (after confirmation) creates the Inventory Transfer, IR-QA and QC records per destination and shows
@@ -32,8 +33,20 @@
  * *********************************************************************************************************************************
  */
 
-define(['N/ui/serverWidget', 'N/url', 'N/log', './jj_cm_ir_transfer_inspection'],
-  (serverWidget, url, log, cm) => {
+define(['N/ui/serverWidget', 'N/url', 'N/log', 'N/search', './jj_cm_ir_transfer_inspection'],
+  (serverWidget, url, log, search, cm) => {
+
+    // Transfer to Inspection is only available on these Item Receipt forms
+    const ALLOWED_FORMS = ['355', '357'];
+
+    const getFormId = (irId) => {
+      const r = search.lookupFields({
+        type: search.Type.ITEM_RECEIPT,
+        id: irId,
+        columns: ['customform']
+      });
+      return r.customform && r.customform.length ? String(r.customform[0].value) : '';
+    };
 
     const banner = (type, title, body) => {
       const colors = { ok: '#2e7d32', err: '#c62828', info: '#1565c0' };
@@ -124,6 +137,7 @@ define(['N/ui/serverWidget', 'N/url', 'N/log', './jj_cm_ir_transfer_inspection']
       try {
         if (!irId) throw new cm.JJError('JJ_NO_IR', 'No Item Receipt was supplied.');
         if (!cm.isAuthorized()) throw new cm.JJError('JJ_NOT_AUTHORIZED', 'You are not authorized to run Transfer to Inspection.');
+        if (!ALLOWED_FORMS.includes(getFormId(irId))) throw new cm.JJError('JJ_FORM_NOT_ALLOWED', 'Transfer to Inspection is not available for this form.');
 
         if (request.method === 'GET') {
           response.writePage(buildPreview(irId));

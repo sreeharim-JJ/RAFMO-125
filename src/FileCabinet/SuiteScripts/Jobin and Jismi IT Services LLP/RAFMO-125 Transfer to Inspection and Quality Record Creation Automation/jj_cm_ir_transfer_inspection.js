@@ -23,7 +23,7 @@
  *               Holds the configuration (record, field and list IDs), authorization checks and the transfer status
  *               lock (Pending / Processing / Transferred / Failed / Not Required). Reads the received lines of an
  *               Item Receipt (lot, bin, inventory status) and groups them by destination using the Class Routing record
- *               (Item Class -> Transfer, Destination Location, Destination Bin, QC Required, Stream). Validates routing and
+ *               (Item Class -> Transfer, Destination Location, Destination Bin, QC Required). Validates routing and
  *               on-hand stock, then creates the standard Inventory Transfer, the IR-QA record and one QC record per
  *               Item + Lot + IR line. Every step first checks whether its record already exists, so a failed run can be
  *               repeated without creating duplicates. Provides the preview data for the Suitelet and the admin reset of a
@@ -41,7 +41,8 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   const F = {
     IR_STATUS: 'custbody_jj_xfer_status', IR_ERROR: 'custbody_jj_xfer_error',
     TX_SRC_IR: 'custbody_jj_src_ir', TX_IRQA: 'custbody_jj_irqa',
-    TX_STEP: 'custbody_jj_qa_step', TX_SYS: 'custbody_jj_sys_created'
+    TX_STEP: 'custbody_jj_qa_step', TX_SYS: 'custbody_jj_sys_created',
+    IR_IRQA: 'custbody_jj_irqa' // Item Receipt body field (list, IR-QA Core)
   };
  
   // Internal IDs of custom list values. Custom lists number values 1..n in creation order; verify.
@@ -51,8 +52,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     PO_LINE: 'custrecord_jj_qc_po_line', PO_LINE_KEY: 'custrecord_jj_qc_po_line_ukey',
     IR_LINE: 'custrecord_jj_qc_ir_line_no', IR_LINE_KEY: 'custrecord_jj_qc_ir_line_ukey'
   };
-  const IRQA_STATUS = { OPEN: '1' };
-  const QC_STATUS = { READY: '9' };
+  // customlist_jj_irqa_core_status and customlist_jj_qc_status: Pending, In Grading, Completed. Verify the internal IDs.
+  const IRQA_STATUS = { PENDING: '2', IN_GRADING: '3', COMPLETED: '8' };
+  const QC_STATUS = { PENDING: '9', IN_GRADING: '10', COMPLETED: '11' };
+  // New IR / PO / Vendor fields on the QC record. Confirm these IDs against the account.
+  const QC_HDR = { IR: 'custrecord_jj_qc_ir', PO: 'custrecord_jj_qc_po', VENDOR: 'custrecord_jj_qc_vendor' };
   const QA_STEP = { LOCATION_TRANSFER: '1' };
  
   const MIN_UNITS = 200;
@@ -97,10 +101,12 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     return { status: v && v.length ? String(v[0].value) : '', error: r[F.IR_ERROR] || '' };
   };
  
-  const setStatus = (irId, status, errorText) => {
+  const setStatus = (irId, status, errorText, irqaId) => {
+    const values = { [F.IR_STATUS]: status, [F.IR_ERROR]: String(errorText || '').substring(0, 4000) };
+    if (irqaId) values[F.IR_IRQA] = irqaId;
     record.submitFields({
       type: record.Type.ITEM_RECEIPT, id: irId,
-      values: { [F.IR_STATUS]: status, [F.IR_ERROR]: String(errorText || '').substring(0, 4000) },
+      values,
       options: { enableSourcing: false, ignoreMandatoryFields: true }
     });
   };
@@ -130,7 +136,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       type: REC.ROUTE,
       filters: [['isinactive', 'is', 'F']],
       columns: ['custrecord_jj_rt_class', 'custrecord_jj_rt_transfer', 'custrecord_jj_rt_dest_loc',
-        'custrecord_jj_rt_dest_bin', 'custrecord_jj_rt_qc_req', 'custrecord_jj_rt_stream']
+        'custrecord_jj_rt_dest_bin', 'custrecord_jj_rt_qc_req']
     }).run().each((r) => {
       rows++;
       const key = String(r.getValue('custrecord_jj_rt_class') || '');
@@ -145,8 +151,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
         destLocText: r.getText('custrecord_jj_rt_dest_loc'),
         destBin: r.getValue('custrecord_jj_rt_dest_bin'),
         destBinText: r.getText('custrecord_jj_rt_dest_bin'),
-        qcRequired: isTrue(r.getValue('custrecord_jj_rt_qc_req')),
-        stream: r.getValue('custrecord_jj_rt_stream')
+        qcRequired: isTrue(r.getValue('custrecord_jj_rt_qc_req'))
       };
       return true;
     });
@@ -340,7 +345,6 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       if (!route.transfer) return; // e.g. consumables
       if (!route.destLoc) throw new JJError('JJ_ROUTE_INVALID', `Class Routing for "${cls.text}" has no destination location.`);
       if (!route.destBin) throw new JJError('JJ_ROUTE_INVALID', `Class Routing for "${cls.text}" has no destination bin.`);
-      if (route.qcRequired && !route.stream) throw new JJError('JJ_ROUTE_INVALID', `Class Routing for "${cls.text}" needs a stream because QC is required.`);
       if (!l.srcLoc) throw new JJError('JJ_NO_SOURCE_LOC', `Line for ${l.itemText} has no location.`);
       if (l.srcLoc === route.destLoc) throw new JJError('JJ_ROUTE_INVALID', `Source and destination location are the same for ${l.itemText}.`);
  
@@ -348,12 +352,12 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       if (!g) {
         g = groups[route.destLoc] = {
           destLoc: route.destLoc, destLocText: route.destLocText, destBin: route.destBin, destBinText: route.destBinText,
-          qcRequired: route.qcRequired, stream: route.stream, srcLoc: l.srcLoc, srcLocText: l.srcLocText, lines: [], total: 0
+          qcRequired: route.qcRequired, srcLoc: l.srcLoc, srcLocText: l.srcLocText, lines: [], total: 0
         };
       }
       if (g.srcLoc !== l.srcLoc) throw new JJError('JJ_MULTI_SOURCE', `Lines going to ${g.destLocText} come from more than one source location.`);
-      if (g.destBin !== route.destBin || g.qcRequired !== route.qcRequired || g.stream !== route.stream) {
-        throw new JJError('JJ_ROUTE_CONFLICT', `Classes routed to ${g.destLocText} have different bin / QC / stream settings.`);
+      if (g.destBin !== route.destBin || g.qcRequired !== route.qcRequired) {
+        throw new JJError('JJ_ROUTE_CONFLICT', `Classes routed to ${g.destLocText} have different bin / QC settings.`);
       }
       g.lines.push(l);
       g.total = round(g.total + l.qty);
@@ -473,18 +477,66 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
         const dets = l.details.length ? l.details :
           (allocateSourceBins(l.item, l.itemText, group.srcLoc, group.srcLocText, l.qty) || [{ lotId: '', bin: '', status: '', qty: l.qty }]);
         dets.forEach((d) => {
-          sub.selectNewLine({ sublistId: 'inventoryassignment' });
-          if (d.lotId) sub.setCurrentSublistValue({ sublistId: 'inventoryassignment', fieldId: 'issueinventorynumber', value: d.lotId });
-          if (d.bin) sub.setCurrentSublistValue({ sublistId: 'inventoryassignment', fieldId: 'binnumber', value: d.bin });
-          // NetSuite fills From Status itself once the From Bin is chosen. With no source bin the status
-          // list is not available and setting it fails ("Invalid Field Value ... inventorystatus"), so skip it.
-          if (d.bin && d.status && !sub.getCurrentSublistValue({ sublistId: 'inventoryassignment', fieldId: 'inventorystatus' })) {
-            sub.setCurrentSublistValue({ sublistId: 'inventoryassignment', fieldId: 'inventorystatus', value: d.status });
-          }
-          sub.setCurrentSublistValue({ sublistId: 'inventoryassignment', fieldId: 'tobinnumber', value: group.destBin });
-          sub.setCurrentSublistValue({ sublistId: 'inventoryassignment', fieldId: 'quantity', value: d.qty });
-          sub.commitLine({ sublistId: 'inventoryassignment' });
+    sub.selectNewLine({ sublistId: 'inventoryassignment' });
+
+    if (d.lotId) {
+        sub.setCurrentSublistValue({
+            sublistId: 'inventoryassignment',
+            fieldId: 'issueinventorynumber',
+            value: d.lotId
         });
+    }
+
+    if (d.bin) {
+        sub.setCurrentSublistValue({
+            sublistId: 'inventoryassignment',
+            fieldId: 'binnumber',
+            value: d.bin
+        });
+    }
+
+    // Set source status only when available
+    if (
+        d.bin &&
+        d.status &&
+        !sub.getCurrentSublistValue({
+            sublistId: 'inventoryassignment',
+            fieldId: 'inventorystatus'
+        })
+    ) {
+        sub.setCurrentSublistValue({
+            sublistId: 'inventoryassignment',
+            fieldId: 'inventorystatus',
+            value: d.status
+        });
+    }
+
+    // 1. Set Quantity FIRST so NetSuite does not overwrite destination fields
+    sub.setCurrentSublistValue({
+        sublistId: 'inventoryassignment',
+        fieldId: 'quantity',
+        value: d.qty
+    });
+
+    // 2. Destination Bin from Class Route
+    sub.setCurrentSublistValue({
+        sublistId: 'inventoryassignment',
+        fieldId: 'tobinnumber',
+        value: group.destBin
+    });
+
+    // 3. Destination Status = PRE QC (Internal ID 2) LAST
+    sub.setCurrentSublistValue({
+        sublistId: 'inventoryassignment',
+        fieldId: 'toinventorystatus',
+        value: 2 // PRE QC Inventory status
+    });
+
+    sub.commitLine({
+        sublistId: 'inventoryassignment'
+    });
+});
+
       }
       tx.commitLine({ sublistId: 'inventory' });
     });
@@ -520,6 +572,24 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
  
+  // Sets a list field from distinct values. Multi-select gets all values; a single-select gets the value only when
+  // there is exactly one (a single-select cannot hold several items / lots, so it is left empty and logged).
+  const setListField = (rec, fieldId, values) => {
+    if (!values.length) return;
+    try {
+      const f = rec.getField({ fieldId });
+      if (f && f.type === 'multiselect') {
+        rec.setValue({ fieldId, value: values });
+      } else if (values.length === 1) {
+        rec.setValue({ fieldId, value: values[0] });
+      } else {
+        log.audit('IR-QA field left empty', `${fieldId} is single-select but ${values.length} values apply (${values.join(', ')}).`);
+      }
+    } catch (e) {
+      log.error(`setListField failed (${fieldId})`, e.message || e);
+    }
+  };
+
   const createIrqa = (ctx, group, xferId) => {
     const r = record.create({ type: REC.IRQA , isDynamic: true});
     const rawDoc = String(ctx.tranId || ctx.irNumber || ctx.irId).replace(/^ITEMRCPT/i, 'IR');     
@@ -531,10 +601,17 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     if (ctx.po) r.setValue({ fieldId: 'custrecord_jj_irqa_po', value: ctx.po });
     if (ctx.vendor) r.setValue({ fieldId: 'custrecord_jj_irqa_vendor', value: ctx.vendor });
     if (ctx.subsidiary) r.setValue({ fieldId: 'custrecord_jj_irqa_sub', value: ctx.subsidiary });
-    r.setValue({ fieldId: 'custrecord_jj_irqa_stream', value: group.stream });
     r.setValue({ fieldId: 'custrecord_jj_irqa_loc', value: group.destLoc });
     r.setValue({ fieldId: 'custrecord_jj_irqa_xfer', value: xferId });
-    r.setValue({ fieldId: 'custrecord_jj_irqa_status', value:2 });
+    r.setValue({ fieldId: 'custrecord_jj_irqa_status', value: IRQA_STATUS.PENDING });
+
+    // Item, lot and date/time of transfer
+    const irqaItems = [...new Set(group.lines.map((l) => l.item).filter(Boolean))];
+    const irqaLots = [...new Set(group.lines.reduce((a, l) => a.concat(l.details.map((d) => d.lotId)), []).filter(Boolean))];
+    setListField(r, 'custrecord_jj_irqa_item', irqaItems);
+    setListField(r, 'custrecord_jj_irqa_lot', irqaLots);
+    setIfPresent(r, 'custrecord_jj_irqa_date', new Date());
+
     try {
       return String(r.save());
     } catch (e) {
@@ -549,7 +626,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       dets.forEach((d) => {
         const key = `${l.item}|${d.lotId || ''}|${l.irLineUniqueKey}`;
         map[key] = map[key] || {
-          key, item: l.item, lot: d.lotId || '', qty: 0,
+          key, item: l.item, lot: d.lotId || '', lotText: d.lotText || '', qty: 0,
           irLine: l.irLine, irLineUniqueKey: l.irLineUniqueKey, poLine: l.poLine, poLineUniqueKey: l.poLineUniqueKey
         };
         map[key].qty = round(map[key].qty + d.qty);
@@ -559,7 +636,19 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
 
  
-  const ensureQcs = (irqaId, group) => {
+  // Sets a reference field with the internal ID when it is a list/record field, or with the text when it is a text field.
+  const setRefField = (rec, fieldId, id, text) => {
+    if (!id) return;
+    try {
+      const f = rec.getField({ fieldId });
+      const isList = f && (f.type === 'select' || f.type === 'multiselect');
+      rec.setValue({ fieldId, value: isList ? id : (text || id) });
+    } catch (e) {
+      log.error(`setRefField failed (${fieldId})`, e.message || e);
+    }
+  };
+
+  const ensureQcs = (ctx, irqaId, group) => {
     const demands = buildQcDemands(group);
     const existing = getQcMap(irqaId);
     let created = 0;
@@ -569,15 +658,22 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       const r = record.create({ type: REC.QC });
       setNameIfPresent(r, `QC ${irqaId} - ${d.item}${d.lot ? ' - ' + d.lot : ''} - L${d.irLine}`);
       r.setValue({ fieldId: 'custrecord_jj_qc_parent', value: irqaId });
+      r.setValue({ fieldId: QC_HDR.IR, value: ctx.irId });
+      if (ctx.po) r.setValue({ fieldId: QC_HDR.PO, value: ctx.po });
+      if (ctx.vendor) r.setValue({ fieldId: QC_HDR.VENDOR, value: ctx.vendor });
       r.setValue({ fieldId: 'custrecord_jj_qc_item', value: d.item });
       if (d.lot) r.setValue({ fieldId: 'custrecord_jj_qc_lot', value: d.lot });
+      if (d.lot) setRefField(r, 'custrecord_jj_qcd_lot_no', d.lot, d.lotText);
+      setRefField(r, 'custrecord_jj_qcd_bin', group.destBin, group.destBinText);
       r.setValue({ fieldId: 'custrecord_jj_qc_ir_line', value: d.irLine });
       r.setValue({ fieldId: QC_SRC.PO_LINE, value: d.poLine });
       r.setValue({ fieldId: QC_SRC.PO_LINE_KEY, value: d.poLineUniqueKey });
       r.setValue({ fieldId: QC_SRC.IR_LINE, value: d.irLine });
       r.setValue({ fieldId: QC_SRC.IR_LINE_KEY, value: d.irLineUniqueKey });
       r.setValue({ fieldId: 'custrecord_jj_qc_qty', value: d.qty });
-      r.setValue({ fieldId: 'custrecord_jj_qc_status', value: QC_STATUS.READY });
+      r.setValue({ fieldId: 'custrecord_jj_qc_verified', value: 0 });
+      r.setValue({ fieldId: 'custrecord_jj_qc_tobe_verified', value: d.qty });
+      r.setValue({ fieldId: 'custrecord_jj_qc_status', value: QC_STATUS.PENDING });
       let qcId;
       try { qcId = String(r.save()); } catch (e) {
         throw new JJError('JJ_QC_CREATE', `QC record could not be saved for item ${d.item}: ${e.message || e}`);
@@ -613,7 +709,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
         out.irqaCreated = true;
       }
       linkTransfer(out.transferId, out.irqaId);
-      out.qcCreated = ensureQcs(out.irqaId, group);
+      out.qcCreated = ensureQcs(ctx, out.irqaId, group);
     }
     return out;
   };
@@ -646,7 +742,8 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       setStatus(irId, XFER.FAILED, errors.join('\n'));
       return { success: false, errors, results };
     }
-    setStatus(irId, groupsFound ? XFER.TRANSFERRED : XFER.NOT_REQUIRED, '');
+    const irqaId = (results.find((r) => r.irqaId) || {}).irqaId || '';
+    setStatus(irId, groupsFound ? XFER.TRANSFERRED : XFER.NOT_REQUIRED, '', irqaId);
     return { success: true, errors: [], results };
   };
  

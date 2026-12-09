@@ -21,7 +21,7 @@
  *
  * Description : Item Receipt user event script that controls the Transfer to Inspection button, status initialisation and record lock.
  *               On view (beforeLoad) it adds the "Transfer to Inspection" button for authorized users when the status is
- *               Pending or Failed, and shows the last error on the form when the status is Failed.
+ *               Pending or Failed and the Item Receipt uses form 355 or 357, and shows the last error on the form when the status is Failed.
  *               On create / copy / edit (beforeSubmit) it checks the received lines against Class Routing and sets the
  *               transfer status to Pending or Not Required. Statuses Processing, Transferred and Failed are kept as they are.
  *               A routing lookup problem never blocks the receipt save; it is written to the Execution Log.         
@@ -30,8 +30,11 @@
  * @version 1.0 RAFMO-125 : 2-December-2026 : Created the initial build by JJ0494
  * *********************************************************************************************************************************
  */
-define(['N/ui/serverWidget', 'N/ui/message', 'N/runtime', 'N/error', 'N/log', './jj_cm_ir_transfer_inspection'],
-  (serverWidget, message, runtime, error, log, cm) => {
+define(['N/ui/serverWidget', 'N/ui/message', 'N/runtime', 'N/error', 'N/log', 'N/search', './jj_cm_ir_transfer_inspection'],
+  (serverWidget, message, runtime, error, log, search, cm) => {
+
+    // The Transfer to Inspection button is only available on these Item Receipt forms
+    const ALLOWED_FORMS = [355, 357];
 
     const beforeLoad = (context) => {
       if (context.type !== context.UserEventType.VIEW) return;
@@ -40,13 +43,31 @@ define(['N/ui/serverWidget', 'N/ui/message', 'N/runtime', 'N/error', 'N/log', '.
       const status = String(context.newRecord.getValue({ fieldId: cm.F.IR_STATUS }) || '');
       const eligible = status === cm.XFER.PENDING || status === cm.XFER.FAILED;
       const authorized = cm.isAuthorized();
-      if (!eligible || !authorized) {
+
+      // Read the form from the saved Item Receipt
+      let formId = '';
+      try {
+        const r = search.lookupFields({
+          type: search.Type.ITEM_RECEIPT,
+          id: context.newRecord.id,
+          columns: ['customform']
+        });
+        formId = r.customform && r.customform.length ? String(r.customform[0].value) : '';
+      } catch (e) {
+        log.error('Form lookup failed', e.message || e);
+      }
+      log.debug('Form ID:', formId);
+
+      // Check the form is one of the allowed forms
+      const allowedForm = ALLOWED_FORMS.includes(Number(formId));
+
+      if (!eligible || !authorized || !allowedForm) {
         let statusText = '';
         try { statusText = context.newRecord.getText({ fieldId: cm.F.IR_STATUS }); } catch (e) { /* log only */ }
         log.audit('Transfer button hidden', JSON.stringify({
           irId: context.newRecord.id, statusValue: status, statusText,
           expectedPendingId: cm.XFER.PENDING, expectedFailedId: cm.XFER.FAILED,
-          eligible, authorized, role: runtime.getCurrentUser().role
+          eligible, authorized, formId, allowedForm, role: runtime.getCurrentUser().role
         }));
         return;
       }
