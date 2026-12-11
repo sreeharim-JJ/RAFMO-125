@@ -22,7 +22,7 @@
  *
  * Description : Suitelet that runs the Transfer to Inspection process for an Item Receipt.
  *               It works only for Item Receipts that use form 355 or 357; any other form is refused.
- *               GET shows a preview of the inventory to be transferred (destination, item, lot, quantity, from bin, to bin,
+ *               GET shows a preview of the inventory to be transferred (destination, item, lot, quantity, from bin, to bin, to status,
  *               source on-hand, state) together with any error, Processing or Already Transferred message.
  *               POST (after confirmation) creates the Inventory Transfer, IR-QA and QC records per destination and shows
  *               the result, including what was created or already existed. If a step fails, the completed work is listed
@@ -83,11 +83,11 @@ define(['N/ui/serverWidget', 'N/url', 'N/log', 'N/search', './jj_cm_ir_transfer_
 
       const sl = form.addSublist({ id: 'custpage_lines', type: serverWidget.SublistType.LIST, label: 'Inventory to transfer' });
       const cols = [['dest', 'Destination'], ['item', 'Item'], ['lot', 'Lot'], ['qty', 'Quantity'],
-        ['from', 'From bin'], ['to', 'To bin'], ['onhand', 'On hand (source)'], ['state', 'State']];
+        ['from', 'From bin'], ['to', 'To bin'], ['tostatus', 'To status'], ['onhand', 'On hand (source)'], ['state', 'State']];
       cols.forEach((c) => sl.addField({ id: `custpage_${c[0]}`, type: serverWidget.FieldType.TEXT, label: c[1] }));
       const val = (v) => (v === '' || v == null ? ' ' : String(v));
       p.rows.forEach((r, i) => {
-        const vals = { dest: r.dest, item: r.item, lot: r.lot, qty: r.qty, from: r.fromBin, to: r.toBin, onhand: r.onHand, state: r.state };
+        const vals = { dest: r.dest, item: r.item, lot: r.lot, qty: r.qty, from: r.fromBin, to: r.toBin, tostatus: r.toStatus, onhand: r.onHand, state: r.state };
         Object.keys(vals).forEach((k) => sl.setSublistValue({ id: `custpage_${k}`, line: i, value: val(vals[k]) }));
       });
 

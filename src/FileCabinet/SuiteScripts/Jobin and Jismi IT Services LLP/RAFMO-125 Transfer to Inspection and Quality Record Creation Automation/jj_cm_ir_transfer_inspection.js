@@ -23,7 +23,7 @@
  *               Holds the configuration (record, field and list IDs), authorization checks and the transfer status
  *               lock (Pending / Processing / Transferred / Failed / Not Required). Reads the received lines of an
  *               Item Receipt (lot, bin, inventory status) and groups them by destination using the Class Routing record
- *               (Item Class -> Transfer, Destination Location, Destination Bin, QC Required). Validates routing and
+ *               (custbody_jj_po_item_class -> Class Route: Transfer, Destination Location, Destination Bin, Inventory Status, QC Required). Validates routing and
  *               on-hand stock, then creates the standard Inventory Transfer, the IR-QA record and one QC record per
  *               Item + Lot + IR line. Every step first checks whether its record already exists, so a failed run can be
  *               repeated without creating duplicates. Provides the preview data for the Suitelet and the admin reset of a
@@ -37,12 +37,23 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
  
   // ---------- CONFIG (confirm every internal ID against your account) ----------
   const REC = { IRQA: 'customrecord_jj_irqa', QC: 'customrecord_jj_irqa_qc', ROUTE: 'customrecord_jj_class_route' };
+
+  // Class Route (customrecord_jj_class_route) fields. Every routing value used by the transfer comes from these fields.
+  const RT = {
+    CLASS: 'custrecord_jj_rt_class',          // Item Class
+    TRANSFER: 'custrecord_jj_rt_transfer',    // Transfer (checkbox)
+    DEST_LOC: 'custrecord_jj_rt_dest_loc',    // Destination Location (transfer to location)
+    DEST_BIN: 'custrecord_jj_rt_dest_bin',    // Destination Bin (transfer to bin)
+    QC_REQ: 'custrecord_jj_rt_qc_req',        // QC required (checkbox)
+    INV_STATUS: 'custrecord_jj_loc_inv_status' // Inventory Status set on the transfer (Pre QC)
+  };
  
   const F = {
     IR_STATUS: 'custbody_jj_xfer_status', IR_ERROR: 'custbody_jj_xfer_error',
     TX_SRC_IR: 'custbody_jj_src_ir', TX_IRQA: 'custbody_jj_irqa',
     TX_STEP: 'custbody_jj_qa_step', TX_SYS: 'custbody_jj_sys_created',
-    IR_IRQA: 'custbody_jj_irqa' // Item Receipt body field (list, IR-QA Core)
+    IR_IRQA: 'custbody_jj_irqa', // Item Receipt body field (list, IR-QA Core)
+    IR_CLASS: 'custbody_jj_po_item_class' // Item Class body field on the Item Receipt / Purchase Order, matched to Class Route
   };
  
   // Internal IDs of custom list values. Custom lists number values 1..n in creation order; verify.
@@ -135,23 +146,24 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     search.create({
       type: REC.ROUTE,
       filters: [['isinactive', 'is', 'F']],
-      columns: ['custrecord_jj_rt_class', 'custrecord_jj_rt_transfer', 'custrecord_jj_rt_dest_loc',
-        'custrecord_jj_rt_dest_bin', 'custrecord_jj_rt_qc_req']
+      columns: [RT.CLASS, RT.TRANSFER, RT.DEST_LOC, RT.DEST_BIN, RT.QC_REQ, RT.INV_STATUS]
     }).run().each((r) => {
       rows++;
-      const key = String(r.getValue('custrecord_jj_rt_class') || '');
+      const key = String(r.getValue(RT.CLASS) || '');
       if (map[key]) {
         log.error('Duplicate Class Routing',
-          `Class "${r.getText('custrecord_jj_rt_class')}" has more than one active routing row (ids ${map[key].rowId} and ${r.id}). The last one is used. Keep one row per class.`);
+          `Class "${r.getText(RT.CLASS)}" has more than one active routing row (ids ${map[key].rowId} and ${r.id}). The last one is used. Keep one row per class.`);
       }
       map[key] = {
         rowId: r.id,
-        transfer: isTrue(r.getValue('custrecord_jj_rt_transfer')),
-        destLoc: r.getValue('custrecord_jj_rt_dest_loc'),
-        destLocText: r.getText('custrecord_jj_rt_dest_loc'),
-        destBin: r.getValue('custrecord_jj_rt_dest_bin'),
-        destBinText: r.getText('custrecord_jj_rt_dest_bin'),
-        qcRequired: isTrue(r.getValue('custrecord_jj_rt_qc_req'))
+        transfer: isTrue(r.getValue(RT.TRANSFER)),
+        destLoc: String(r.getValue(RT.DEST_LOC) || ''),
+        destLocText: r.getText(RT.DEST_LOC),
+        destBin: String(r.getValue(RT.DEST_BIN) || ''),
+        destBinText: r.getText(RT.DEST_BIN),
+        invStatus: String(r.getValue(RT.INV_STATUS) || ''),
+        invStatusText: r.getText(RT.INV_STATUS),
+        qcRequired: isTrue(r.getValue(RT.QC_REQ))
       };
       return true;
     });
@@ -161,63 +173,74 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     }
     return map;
   };
- 
-  const getItemClasses = (itemIds) => {
-    const map = {};
-    const ids = [...new Set(itemIds)];
-    if (!ids.length) return map;
-    search.create({ type: search.Type.ITEM, filters: [['internalid', 'anyof', ids]], columns: ['class'] })
-      .run().each((r) => { map[r.id] = { id: r.getValue('class'), text: r.getText('class') }; return true; });
-    return map;
+
+  // Location of a bin, so the Class Route destination bin can be checked against the destination location.
+  const binLocCache = {};
+  const getBinLocation = (binId) => {
+    if (binLocCache[binId] !== undefined) return binLocCache[binId];
+    const r = search.lookupFields({ type: search.Type.BIN, id: binId, columns: ['location'] });
+    const loc = r.location && r.location.length ? String(r.location[0].value) : (typeof r.location === 'string' ? r.location : '');
+    binLocCache[binId] = loc;
+    return loc;
   };
- 
-  // Decides Pending / Not required and records WHY, line by line, so a "Not required" is never a mystery.
+
+  // Reads custbody_jj_po_item_class from the receipt. When it is empty there (for example not sourced on the IR form),
+  // it is read from the Created From Purchase Order. Returns { id, text, from }.
+  const firstValue = (v) => (Array.isArray(v) ? (v.length ? v[0] : '') : v);
+  const getReceiptClass = (rec) => {
+    let id = firstValue(rec.getValue({ fieldId: F.IR_CLASS }));
+    let text = '';
+    if (Array.isArray(rec.getValue({ fieldId: F.IR_CLASS })) && rec.getValue({ fieldId: F.IR_CLASS }).length > 1) {
+      throw new JJError('JJ_MULTI_CLASS', 'The Item Receipt has more than one Item Class. Only one class is supported.');
+    }
+    if (id) {
+      try { text = firstValue(rec.getText({ fieldId: F.IR_CLASS })) || ''; } catch (e) { text = ''; }
+      return { id: String(id), text: text || String(id), from: 'Item Receipt' };
+    }
+    const createdFrom = rec.getValue({ fieldId: 'createdfrom' });
+    if (!createdFrom) return { id: '', text: '', from: '' };
+    const t = search.lookupFields({ type: search.Type.TRANSACTION, id: createdFrom, columns: ['type'] }).type;
+    if (!t || !t.length || t[0].value !== 'PurchOrd') return { id: '', text: '', from: '' };
+    const po = search.lookupFields({ type: search.Type.PURCHASE_ORDER, id: createdFrom, columns: [F.IR_CLASS] })[F.IR_CLASS];
+    if (Array.isArray(po) && po.length > 1) {
+      throw new JJError('JJ_MULTI_CLASS', 'The Purchase Order has more than one Item Class. Only one class is supported.');
+    }
+    const v = Array.isArray(po) ? po[0] : null;
+    return v ? { id: String(v.value), text: v.text || String(v.value), from: 'Purchase Order' } : { id: '', text: '', from: '' };
+  };
+
+  // Decides Pending / Not required and records WHY, so a "Not required" is never a mystery.
   const diagnoseReceipt = (rec) => {
-    const out = { needsTransfer: false, reason: '', totalLines: 0, lines: [], routeClassIds: [] };
+    const out = { needsTransfer: false, reason: '', totalLines: 0, receivedLines: 0, classId: '', classText: '', classFrom: '', routeRow: '' };
     const n = rec.getLineCount({ sublistId: 'item' });
     out.totalLines = n;
-    const received = [];
     for (let i = 0; i < n; i++) {
-      const raw = rec.getSublistValue({ sublistId: 'item', fieldId: 'itemreceive', line: i });
-      const l = {
-        line: i,
-        item: String(rec.getSublistValue({ sublistId: 'item', fieldId: 'item', line: i }) || ''),
-        receiveRaw: String(raw),
-        received: isTrue(raw)
-      };
-      out.lines.push(l);
-      if (l.received && l.item) received.push(l);
+      const received = isTrue(rec.getSublistValue({ sublistId: 'item', fieldId: 'itemreceive', line: i }));
+      const item = rec.getSublistValue({ sublistId: 'item', fieldId: 'item', line: i });
+      if (received && item) out.receivedLines++;
     }
-    if (!received.length) {
+    if (!out.receivedLines) {
       out.reason = `NO_RECEIVED_LINES: none of the ${n} lines has Receive ticked.`;
       return out;
     }
- 
-    const classes = getItemClasses(received.map((l) => l.item));
-    const routes = getRoutes();
-    out.routeClassIds = Object.keys(routes);
- 
-    received.forEach((l) => {
-      const cls = classes[l.item];
-      l.classId = cls ? String(cls.id || '') : '';
-      l.classText = cls ? cls.text : '';
-      const route = l.classId ? routes[l.classId] : null;
-      l.routeRow = route ? route.rowId : '';
-      l.transfer = !!(route && route.transfer);
-      if (!cls) l.why = 'item not returned by the item search';
-      else if (!l.classId) l.why = 'item has no Class';
-      else if (!route) l.why = `no active Class Routing row for class id ${l.classId}`;
-      else if (!route.transfer) l.why = 'routing row found but Transfer is not ticked';
-      else l.why = 'OK';
-    });
- 
-    out.needsTransfer = received.some((l) => l.transfer);
-    out.reason = out.needsTransfer
-      ? 'At least one received line needs a transfer.'
-      : 'No received line matches an active Class Routing row with Transfer ticked.';
+
+    const cls = getReceiptClass(rec);
+    out.classId = cls.id; out.classText = cls.text; out.classFrom = cls.from;
+    if (!cls.id) {
+      out.reason = `NO_CLASS: ${F.IR_CLASS} is empty on the Item Receipt and its Purchase Order.`;
+      return out;
+    }
+    const route = getRoutes()[cls.id];
+    out.routeRow = route ? route.rowId : '';
+    if (!route) out.reason = `NO_ROUTE: no active Class Routing row for class "${cls.text}" (id ${cls.id}).`;
+    else if (!route.transfer) out.reason = `NO_TRANSFER: Class Routing row ${route.rowId} has Transfer not ticked.`;
+    else {
+      out.needsTransfer = true;
+      out.reason = `Class "${cls.text}" (from ${cls.from}) needs a transfer.`;
+    }
     return out;
   };
- 
+
   // Used by the User Event to decide Pending / Not required
   const receiptNeedsTransfer = (rec) => {
     const d = diagnoseReceipt(rec);
@@ -329,22 +352,29 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       irId, tranId: ir.getValue({ fieldId: 'tranid' }),
       irNumber: ir.getValue({ fieldId: 'transactionnumber' }) || ir.getValue({ fieldId: 'tranid' }) || '',
       po: ir.getValue({ fieldId: 'createdfrom' }),
-      vendor: ir.getValue({ fieldId: 'entity' }), subsidiary: ir.getValue({ fieldId: 'subsidiary' }), lines
+      vendor: ir.getValue({ fieldId: 'entity' }), subsidiary: ir.getValue({ fieldId: 'subsidiary' }),
+      itemClass: getReceiptClass(ir), lines
     };
   };
  
   // ---------- Group by destination (validates routing) ----------
   const buildGroups = (ctx, routes) => {
-    const classes = getItemClasses(ctx.lines.map((l) => l.item));
+    const cls = ctx.itemClass;
+    if (!cls || !cls.id) {
+      throw new JJError('JJ_NO_CLASS', `Item Class (${F.IR_CLASS}) is empty on the Item Receipt and its Purchase Order.`);
+    }
+    const route = routes[cls.id];
+    if (!route) throw new JJError('JJ_ROUTE_MISSING', `No active Class Routing record for class "${cls.text}".`);
+    if (!route.transfer) return []; // class does not need a transfer (e.g. consumables)
     const groups = {};
     ctx.lines.forEach((l) => {
-      const cls = classes[l.item];
-      if (!cls || !cls.id) throw new JJError('JJ_ITEM_NO_CLASS', `Item ${l.itemText} has no class.`);
-      const route = routes[cls.id];
-      if (!route) throw new JJError('JJ_ROUTE_MISSING', `No Class Routing record for class "${cls.text}" (item ${l.itemText}).`);
-      if (!route.transfer) return; // e.g. consumables
       if (!route.destLoc) throw new JJError('JJ_ROUTE_INVALID', `Class Routing for "${cls.text}" has no destination location.`);
       if (!route.destBin) throw new JJError('JJ_ROUTE_INVALID', `Class Routing for "${cls.text}" has no destination bin.`);
+      if (!route.invStatus) throw new JJError('JJ_ROUTE_INVALID', `Class Routing for "${cls.text}" has no Inventory Status.`);
+      const binLoc = getBinLocation(route.destBin);
+      if (binLoc && binLoc !== route.destLoc) {
+        throw new JJError('JJ_ROUTE_INVALID', `Class Routing for "${cls.text}": bin ${route.destBinText} does not belong to ${route.destLocText}.`);
+      }
       if (!l.srcLoc) throw new JJError('JJ_NO_SOURCE_LOC', `Line for ${l.itemText} has no location.`);
       if (l.srcLoc === route.destLoc) throw new JJError('JJ_ROUTE_INVALID', `Source and destination location are the same for ${l.itemText}.`);
  
@@ -352,12 +382,13 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       if (!g) {
         g = groups[route.destLoc] = {
           destLoc: route.destLoc, destLocText: route.destLocText, destBin: route.destBin, destBinText: route.destBinText,
+          invStatus: route.invStatus, invStatusText: route.invStatusText,
           qcRequired: route.qcRequired, srcLoc: l.srcLoc, srcLocText: l.srcLocText, lines: [], total: 0
         };
       }
       if (g.srcLoc !== l.srcLoc) throw new JJError('JJ_MULTI_SOURCE', `Lines going to ${g.destLocText} come from more than one source location.`);
-      if (g.destBin !== route.destBin || g.qcRequired !== route.qcRequired) {
-        throw new JJError('JJ_ROUTE_CONFLICT', `Classes routed to ${g.destLocText} have different bin / QC settings.`);
+      if (g.destBin !== route.destBin || g.invStatus !== route.invStatus || g.qcRequired !== route.qcRequired) {
+        throw new JJError('JJ_ROUTE_CONFLICT', `Classes routed to ${g.destLocText} have different bin / inventory status / QC settings.`);
       }
       g.lines.push(l);
       g.total = round(g.total + l.qty);
@@ -472,7 +503,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
       tx.selectNewLine({ sublistId: 'inventory' });
       tx.setCurrentSublistValue({ sublistId: 'inventory', fieldId: 'item', value: l.item });
       tx.setCurrentSublistValue({ sublistId: 'inventory', fieldId: 'adjustqtyby', value: l.qty });
-      if (l.details.some((d) => d.lotId || d.bin) || group.destBin) {
+      if (l.details.some((d) => d.lotId || d.bin) || group.destBin || group.invStatus) {
         const sub = tx.getCurrentSublistSubrecord({ sublistId: 'inventory', fieldId: 'inventorydetail' });
         const dets = l.details.length ? l.details :
           (allocateSourceBins(l.item, l.itemText, group.srcLoc, group.srcLocText, l.qty) || [{ lotId: '', bin: '', status: '', qty: l.qty }]);
@@ -518,18 +549,18 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
         value: d.qty
     });
 
-    // 2. Destination Bin from Class Route
+    // 2. Destination Bin from Class Route (custrecord_jj_rt_dest_bin)
     sub.setCurrentSublistValue({
         sublistId: 'inventoryassignment',
         fieldId: 'tobinnumber',
         value: group.destBin
     });
 
-    // 3. Destination Status = PRE QC (Internal ID 2) LAST
+    // 3. Destination Inventory Status (Pre QC) from Class Route (custrecord_jj_loc_inv_status), set LAST
     sub.setCurrentSublistValue({
         sublistId: 'inventoryassignment',
         fieldId: 'toinventorystatus',
-        value: 2 // PRE QC Inventory status
+        value: group.invStatus
     });
 
     sub.commitLine({
@@ -716,7 +747,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
  
   // ---------- Main entry ----------
   const processReceipt = (irId) => {
-    log.audit('Transfer to Inspection module', 'version v7-clean-irqa-name running for IR ' + irId);
+    log.audit('Transfer to Inspection module', 'version v9-body-class-route running for IR ' + irId);
     acquireLock(irId); // throws before touching the status if busy / not eligible
     const results = [];
     const errors = [];
@@ -762,7 +793,7 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
             const have = done ? null : getOnHand(g.srcLoc, l.item, d.lotId, d.bin, d.status);
             out.rows.push({
               dest: g.destLocText, item: l.itemText, lot: d.lotText, qty: d.qty,
-              fromBin: d.binText, toBin: g.destBinText, onHand: have === null ? '' : have,
+              fromBin: d.binText, toBin: g.destBinText, toStatus: g.invStatusText, onHand: have === null ? '' : have,
               state: done ? 'Already transferred' : (have !== null && have + QTY_TOL < d.qty ? 'Insufficient stock' : 'Ready')
             });
           });
