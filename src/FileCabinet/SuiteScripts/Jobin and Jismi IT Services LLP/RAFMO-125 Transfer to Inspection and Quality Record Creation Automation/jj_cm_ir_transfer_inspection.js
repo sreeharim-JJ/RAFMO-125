@@ -75,6 +75,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
  
   // ---------- Errors ----------
   class JJError extends Error {
+    /**
+     * @param {string} code - Error code, e.g. JJ_NO_CLASS
+     * @param {string} message - Error message
+     */
     constructor(code, message) {
       super(`[${code}] ${message}`);
       this.name = 'JJError';
@@ -83,19 +87,40 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   }
  
   // ---------- Helpers ----------
+  /**
+   * @param {*} v - Value to test
+   * @returns {boolean} True when the value is true or 'T'
+   */
   const isTrue = (v) => v === true || v === 'T';
+  /**
+   * @param {number|string} n - Number to round
+   * @returns {number} The number rounded to 5 decimals (0 when empty)
+   */
   const round = (n) => Math.round(Number(n || 0) * 100000) / 100000;
+  /**
+   * @param {*} s - Text to escape
+   * @returns {string} The text with HTML characters escaped
+   */
   const esc = (s) => String(s == null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
  
+  /**
+   * @returns {void}
+   */
   const checkGovernance = () => {
     if (runtime.getCurrentScript().getRemainingUsage() < MIN_UNITS) {
       throw new JJError('JJ_GOVERNANCE', 'Not enough governance left. Run Transfer to Inspection again to continue.');
     }
   };
  
+  /**
+   * @returns {boolean} True when the current user has the Administrator role
+   */
   const isAdmin = () => runtime.getCurrentUser().role === 3;
  
+  /**
+   * @returns {boolean} True when the current user may run Transfer to Inspection
+   */
   const isAuthorized = () => {
     if (isAdmin()) return true;
     const user = runtime.getCurrentUser();
@@ -106,12 +131,23 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
   // ---------- Status ----------
+  /**
+   * @param {string|number} irId - Item Receipt internal ID
+   * @returns {{status: string, error: string}} Transfer status value and last error text
+   */
   const getStatus = (irId) => {
     const r = search.lookupFields({ type: search.Type.ITEM_RECEIPT, id: irId, columns: [F.IR_STATUS, F.IR_ERROR] });
     const v = r[F.IR_STATUS];
     return { status: v && v.length ? String(v[0].value) : '', error: r[F.IR_ERROR] || '' };
   };
  
+  /**
+   * @param {string|number} irId - Item Receipt internal ID
+   * @param {string} status - Transfer status value (see XFER)
+   * @param {string} errorText - Error text to store (cut to 4000 characters)
+   * @param {string|number} [irqaId] - IR-QA internal ID to store on the receipt
+   * @returns {void}
+   */
   const setStatus = (irId, status, errorText, irqaId) => {
     const values = { [F.IR_STATUS]: status, [F.IR_ERROR]: String(errorText || '').substring(0, 4000) };
     if (irqaId) values[F.IR_IRQA] = irqaId;
@@ -123,6 +159,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
   // Lock: only Pending or Failed can start. Processing blocks a second click.
+  /**
+   * @param {string|number} irId - Item Receipt internal ID
+   * @returns {void}
+   */
   const acquireLock = (irId) => {
     const { status } = getStatus(irId);
     if (status === XFER.PROCESSING) throw new JJError('JJ_XFER_BUSY', 'The transfer is already being processed.');
@@ -133,6 +173,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     setStatus(irId, XFER.PROCESSING, '');
   };
  
+  /**
+   * @param {string|number} irId - Item Receipt internal ID
+   * @returns {void}
+   */
   const resetStuck = (irId) => {
     if (!isAdmin()) throw new JJError('JJ_NOT_AUTHORIZED', 'Only an administrator can reset the status.');
     if (getStatus(irId).status !== XFER.PROCESSING) throw new JJError('JJ_XFER_NOT_ELIGIBLE', 'The receipt is not in Processing.');
@@ -140,6 +184,9 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
   // ---------- Routing ----------
+  /**
+   * @returns {Object<string, Object>} Active Class Routing rows keyed by Item Class internal ID
+   */
   const getRoutes = () => {
     const map = {};
     let rows = 0;
@@ -176,6 +223,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
 
   // Location of a bin, so the Class Route destination bin can be checked against the destination location.
   const binLocCache = {};
+  /**
+   * @param {string|number} binId - Bin internal ID
+   * @returns {string} Location internal ID of the bin
+   */
   const getBinLocation = (binId) => {
     if (binLocCache[binId] !== undefined) return binLocCache[binId];
     const r = search.lookupFields({ type: search.Type.BIN, id: binId, columns: ['location'] });
@@ -186,7 +237,15 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
 
   // Reads custbody_jj_po_item_class from the receipt. When it is empty there (for example not sourced on the IR form),
   // it is read from the Created From Purchase Order. Returns { id, text, from }.
+  /**
+   * @param {*|Array} v - A value or an array of values
+   * @returns {*} The first element of an array, or the value itself
+   */
   const firstValue = (v) => (Array.isArray(v) ? (v.length ? v[0] : '') : v);
+  /**
+   * @param {Record} rec - Item Receipt record
+   * @returns {{id: string, text: string, from: string}} Item Class and where it was read from
+   */
   const getReceiptClass = (rec) => {
     let id = firstValue(rec.getValue({ fieldId: F.IR_CLASS }));
     let text = '';
@@ -210,6 +269,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
 
   // Decides Pending / Not required and records WHY, so a "Not required" is never a mystery.
+  /**
+   * @param {Record} rec - Item Receipt record
+   * @returns {Object} Whether a transfer is needed, the reason, and the line / class / route details
+   */
   const diagnoseReceipt = (rec) => {
     const out = { needsTransfer: false, reason: '', totalLines: 0, receivedLines: 0, classId: '', classText: '', classFrom: '', routeRow: '' };
     const n = rec.getLineCount({ sublistId: 'item' });
@@ -242,6 +305,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
 
   // Used by the User Event to decide Pending / Not required
+  /**
+   * @param {Record} rec - Item Receipt record
+   * @returns {boolean} True when the receipt needs a transfer
+   */
   const receiptNeedsTransfer = (rec) => {
     const d = diagnoseReceipt(rec);
     log.audit('IR transfer check', JSON.stringify(d).substring(0, 3900));
@@ -250,6 +317,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
  
   // ---------- Read receipt ----------
   const lotCache = {};
+  /**
+   * @param {string|number} item - Item internal ID
+   * @param {string} lotText - Lot (inventory number) text
+   * @returns {string} Inventory number internal ID
+   */
   const resolveLot = (item, lotText) => {
     const key = `${item}|${lotText}`;
     if (lotCache[key] !== undefined) return lotCache[key];
@@ -265,12 +337,20 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
   // Loads the Created From record only when it is a Purchase Order; otherwise returns null.
+  /**
+   * @param {string|number} createdFrom - Created From transaction internal ID
+   * @returns {Record|null} The Purchase Order record, or null when Created From is not a Purchase Order
+   */
   const loadCreatedFromPo = (createdFrom) => {
     if (!createdFrom) return null;
     const t = search.lookupFields({ type: search.Type.TRANSACTION, id: createdFrom, columns: ['type'] }).type;
     if (!t || !t.length || t[0].value !== 'PurchOrd') return null;
     return record.load({ type: record.Type.PURCHASE_ORDER, id: createdFrom });
   };
+  /**
+   * @param {string|number} irId - Item Receipt internal ID
+   * @returns {Object<string, string>} Line unique keys keyed by line number
+   */
   const getIrLineKeys = (irId) => {
     const map = {};
     search.create({
@@ -285,6 +365,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     });
     return map;
   };
+    /**
+     * @param {string|number} irId - Item Receipt internal ID
+     * @returns {Object} Receipt context: header values, item class and received lines with inventory details
+     */
     const loadReceipt = (irId) => {
     const ir = record.load({ type: record.Type.ITEM_RECEIPT, id: irId });
     const irLineKeys = getIrLineKeys(irId);
@@ -358,6 +442,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
   // ---------- Group by destination (validates routing) ----------
+  /**
+   * @param {Object} ctx - Receipt context from loadReceipt
+   * @param {Object<string, Object>} routes - Class Routing rows from getRoutes
+   * @returns {Array<Object>} Lines grouped by destination location
+   */
   const buildGroups = (ctx, routes) => {
     const cls = ctx.itemClass;
     if (!cls || !cls.id) {
@@ -397,6 +486,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
   // ---------- Existence checks (duplicate prevention) ----------
+  /**
+   * @param {string|number} irId - Item Receipt internal ID
+   * @param {string} destLoc - Destination location internal ID
+   * @returns {string} Inventory Transfer internal ID, or empty when none exists
+   */
   const findTransfer = (irId, destLoc) => {
     let id = '';
     search.create({
@@ -407,6 +501,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     return id;
   };
  
+  /**
+   * @param {string|number} irId - Item Receipt internal ID
+   * @param {string} destLoc - Destination location internal ID
+   * @returns {string} IR-QA internal ID, or empty when none exists
+   */
   const findIrqa = (irId, destLoc) => {
     let id = '';
     search.create({
@@ -417,6 +516,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     return id;
   };
  
+    /**
+     * @param {string|number} irqaId - IR-QA internal ID
+     * @returns {Object<string, {id: string, qty: number}>} Existing QC records keyed by item, lot and IR line key
+     */
     const getQcMap = (irqaId) => {
     const map = {};
     search.create({
@@ -433,6 +536,14 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
 
  
   // ---------- Stock ----------
+  /**
+   * @param {string} loc - Location internal ID
+   * @param {string} item - Item internal ID
+   * @param {string} lotId - Inventory number internal ID
+   * @param {string} bin - Bin internal ID
+   * @param {string} status - Inventory status internal ID
+   * @returns {number|null} On-hand quantity, or null when the line is not lot / bin tracked
+   */
   const getOnHand = (loc, item, lotId, bin, status) => {
     if (!lotId && !bin) return null; // not bin / lot tracked: NetSuite validates on save
     const filters = [['item', 'anyof', item], 'AND', ['location', 'anyof', loc]];
@@ -445,6 +556,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     return round(total);
   };
  
+  /**
+   * @param {Object} group - Destination group from buildGroups
+   * @returns {void}
+   */
   const assertOnHand = (group) => {
     const need = {};
     group.lines.forEach((l) => l.details.forEach((d) => {
@@ -464,6 +579,14 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
   // IR line has no inventory detail: find the source bin(s) that actually hold the stock
+  /**
+   * @param {string} item - Item internal ID
+   * @param {string} itemText - Item name
+   * @param {string} loc - Source location internal ID
+   * @param {string} locText - Source location name
+   * @param {number} qty - Quantity to allocate
+   * @returns {Array<Object>|null} Source bin allocations, or null when the location does not use bins for the item
+   */
   const allocateSourceBins = (item, itemText, loc, locText, qty) => {
     const bins = [];
     search.create({
@@ -487,6 +610,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
   // ---------- Create standard Inventory Transfer ----------
+  /**
+   * @param {Object} ctx - Receipt context from loadReceipt
+   * @param {Object} group - Destination group from buildGroups
+   * @returns {string} Inventory Transfer internal ID
+   */
   const createTransfer = (ctx, group) => {
     const tx = record.create({ type: record.Type.INVENTORY_TRANSFER, isDynamic: true });
     if (runtime.isFeatureInEffect({ feature: 'SUBSIDIARIES' }) && ctx.subsidiary) {
@@ -574,6 +702,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     return String(tx.save());
   };
  
+  /**
+   * @param {string} xferId - Inventory Transfer internal ID
+   * @param {string} irqaId - IR-QA internal ID
+   * @returns {void}
+   */
   const linkTransfer = (xferId, irqaId) => {
     const cur = search.lookupFields({ type: search.Type.INVENTORY_TRANSFER, id: xferId, columns: [F.TX_IRQA] });
     if (cur[F.TX_IRQA] && cur[F.TX_IRQA].length) return;
@@ -586,6 +719,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   // ---------- IR-QA and QC ----------
   // Name is mandatory on a custom record when "Include Name Field" is checked (max 83 chars).
   // Only set it when the field exists, so this works whether the box is checked or not.
+  /**
+   * @param {Record} rec - Record to update
+   * @param {string} value - Name to set (cut to 83 characters)
+   * @returns {void}
+   */
   const setNameIfPresent = (rec, value) => {
     try {
       rec.setValue({ fieldId: 'name', value: String(value).substring(0, 83) });
@@ -594,6 +732,12 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     }
   };
  
+  /**
+   * @param {Record} rec - Record to update
+   * @param {string} fieldId - Field internal ID
+   * @param {*} value - Value to set
+   * @returns {void}
+   */
   const setIfPresent = (rec, fieldId, value) => {
     try {
       rec.setValue({ fieldId, value });
@@ -605,6 +749,12 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
  
   // Sets a list field from distinct values. Multi-select gets all values; a single-select gets the value only when
   // there is exactly one (a single-select cannot hold several items / lots, so it is left empty and logged).
+  /**
+   * @param {Record} rec - Record to update
+   * @param {string} fieldId - Field internal ID
+   * @param {string[]} values - Distinct internal IDs to set
+   * @returns {void}
+   */
   const setListField = (rec, fieldId, values) => {
     if (!values.length) return;
     try {
@@ -621,6 +771,12 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     }
   };
 
+  /**
+   * @param {Object} ctx - Receipt context from loadReceipt
+   * @param {Object} group - Destination group from buildGroups
+   * @param {string} xferId - Inventory Transfer internal ID
+   * @returns {string} IR-QA internal ID
+   */
   const createIrqa = (ctx, group, xferId) => {
     const r = record.create({ type: REC.IRQA , isDynamic: true});
     const rawDoc = String(ctx.tranId || ctx.irNumber || ctx.irId).replace(/^ITEMRCPT/i, 'IR');     
@@ -650,6 +806,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     }
   };
  
+    /**
+     * @param {Object} group - Destination group from buildGroups
+     * @returns {Array<Object>} One QC demand per item, lot and IR line
+     */
     const buildQcDemands = (group) => {
     const map = {};
     group.lines.forEach((l) => {
@@ -668,6 +828,13 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
 
  
   // Sets a reference field with the internal ID when it is a list/record field, or with the text when it is a text field.
+  /**
+   * @param {Record} rec - Record to update
+   * @param {string} fieldId - Field internal ID
+   * @param {string} id - Internal ID, used when the field is a list / record field
+   * @param {string} text - Text, used when the field is a text field
+   * @returns {void}
+   */
   const setRefField = (rec, fieldId, id, text) => {
     if (!id) return;
     try {
@@ -679,6 +846,12 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
     }
   };
 
+  /**
+   * @param {Object} ctx - Receipt context from loadReceipt
+   * @param {string} irqaId - IR-QA internal ID
+   * @param {Object} group - Destination group from buildGroups
+   * @returns {number} Number of QC records created
+   */
   const ensureQcs = (ctx, irqaId, group) => {
     const demands = buildQcDemands(group);
     const existing = getQcMap(irqaId);
@@ -721,6 +894,11 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
   // ---------- One destination: each step creates only what is missing ----------
+  /**
+   * @param {Object} ctx - Receipt context from loadReceipt
+   * @param {Object} group - Destination group from buildGroups
+   * @returns {Object} What was created or already existed for the destination
+   */
   const processGroup = (ctx, group) => {
     checkGovernance();
     const out = { dest: group.destLocText, transferId: '', transferCreated: false, irqaId: '', irqaCreated: false, qcCreated: 0 };
@@ -746,6 +924,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
   // ---------- Main entry ----------
+  /**
+   * @param {string|number} irId - Item Receipt internal ID
+   * @returns {{success: boolean, errors: string[], results: Object[]}} Result of the transfer run
+   */
   const processReceipt = (irId) => {
     log.audit('Transfer to Inspection module', 'version v9-body-class-route running for IR ' + irId);
     acquireLock(irId); // throws before touching the status if busy / not eligible
@@ -779,6 +961,10 @@ define(['N/record', 'N/search', 'N/runtime', 'N/log'], (record, search, runtime,
   };
  
   // ---------- Preview for the Suitelet GET ----------
+  /**
+   * @param {string|number} irId - Item Receipt internal ID
+   * @returns {Object} Status, last error, transaction number, preview rows and any error
+   */
   const getPreview = (irId) => {
     const s = getStatus(irId);
     const out = { status: s.status, lastError: s.error, tranId: '', rows: [], error: '' };

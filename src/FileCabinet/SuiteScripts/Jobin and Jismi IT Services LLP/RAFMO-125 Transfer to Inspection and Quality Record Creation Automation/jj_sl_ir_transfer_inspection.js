@@ -39,6 +39,10 @@ define(['N/ui/serverWidget', 'N/url', 'N/log', 'N/search', './jj_cm_ir_transfer_
     // Transfer to Inspection is only available on these Item Receipt forms
     const ALLOWED_FORMS = ['355', '357'];
 
+    /**
+     * @param {string|number} irId - Item Receipt internal ID
+     * @returns {string} Custom form internal ID of the receipt
+     */
     const getFormId = (irId) => {
       const r = search.lookupFields({
         type: search.Type.ITEM_RECEIPT,
@@ -48,12 +52,24 @@ define(['N/ui/serverWidget', 'N/url', 'N/log', 'N/search', './jj_cm_ir_transfer_
       return r.customform && r.customform.length ? String(r.customform[0].value) : '';
     };
 
+    /**
+     * @param {string} type - Banner type: ok, err or info
+     * @param {string} title - Banner title
+     * @param {string} body - Banner text (line breaks are kept)
+     * @returns {string} Banner HTML
+     */
     const banner = (type, title, body) => {
       const colors = { ok: '#2e7d32', err: '#c62828', info: '#1565c0' };
       return `<div style="border-left:4px solid ${colors[type]};padding:8px 12px;margin:6px 0;background:#f7f7f7">
         <b>${cm.esc(title)}</b><br>${cm.esc(body).replace(/\n/g, '<br>')}</div>`;
     };
 
+    /**
+     * @param {Form} form - Suitelet form
+     * @param {string} id - Field ID
+     * @param {string} value - Default value
+     * @returns {Field} The hidden field
+     */
     const addHidden = (form, id, value) => {
       const f = form.addField({ id, type: serverWidget.FieldType.TEXT, label: id });
       f.updateDisplayType({ displayType: serverWidget.FieldDisplayType.HIDDEN });
@@ -61,6 +77,11 @@ define(['N/ui/serverWidget', 'N/url', 'N/log', 'N/search', './jj_cm_ir_transfer_
       return f;
     };
 
+    /**
+     * @param {string} title - Form title
+     * @param {string|number} irId - Item Receipt internal ID
+     * @returns {Form} Form with the client script and the hidden Item Receipt field
+     */
     const baseForm = (title, irId) => {
       const form = serverWidget.createForm({ title });
       form.clientScriptModulePath = './jj_cs_ir_transfer_inspection.js';
@@ -68,6 +89,10 @@ define(['N/ui/serverWidget', 'N/url', 'N/log', 'N/search', './jj_cm_ir_transfer_
       return form;
     };
 
+    /**
+     * @param {string|number} irId - Item Receipt internal ID
+     * @returns {Form} Preview form
+     */
     const buildPreview = (irId) => {
       const p = cm.getPreview(irId);
       const form = baseForm(`Transfer to Inspection${p.tranId ? ' - ' + p.tranId : ''}`, irId);
@@ -102,6 +127,11 @@ define(['N/ui/serverWidget', 'N/url', 'N/log', 'N/search', './jj_cm_ir_transfer_
       return form;
     };
 
+    /**
+     * @param {string|number} irId - Item Receipt internal ID
+     * @param {Object} result - Result from processReceipt
+     * @returns {Form} Result form
+     */
     const buildResult = (irId, result) => {
       const form = baseForm('Transfer to Inspection - Result', irId);
       const msg = form.addField({ id: 'custpage_msg', type: serverWidget.FieldType.INLINEHTML, label: ' ' });
@@ -123,6 +153,11 @@ define(['N/ui/serverWidget', 'N/url', 'N/log', 'N/search', './jj_cm_ir_transfer_
       return form;
     };
 
+    /**
+     * @param {string|number} irId - Item Receipt internal ID
+     * @param {Error} e - Error that refused the request
+     * @returns {Form} Error form
+     */
     const buildError = (irId, e) => {
       const form = baseForm('Transfer to Inspection', irId);
       const msg = form.addField({ id: 'custpage_msg', type: serverWidget.FieldType.INLINEHTML, label: ' ' });
@@ -131,6 +166,12 @@ define(['N/ui/serverWidget', 'N/url', 'N/log', 'N/search', './jj_cm_ir_transfer_
       return form;
     };
 
+    /**
+     * @param {Object} context - Suitelet context
+     * @param {ServerRequest} context.request - Request
+     * @param {ServerResponse} context.response - Response
+     * @returns {void}
+     */
     const onRequest = (context) => {
       const { request, response } = context;
       const irId = request.parameters.irId || request.parameters.custpage_jj_irid;

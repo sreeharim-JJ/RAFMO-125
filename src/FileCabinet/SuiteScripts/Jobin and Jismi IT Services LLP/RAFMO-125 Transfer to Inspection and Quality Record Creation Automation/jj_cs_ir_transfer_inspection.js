@@ -34,9 +34,16 @@ define(['N/url', 'N/currentRecord'], (url, currentRecord) => {
 
   let submitted = false;
 
+  /**
+   * @returns {void}
+   */
   const pageInit = () => { /* required entry point */ };
 
   // Item Receipt button: open the Suitelet preview
+  /**
+   * @param {string|number} irId - Item Receipt internal ID
+   * @returns {void}
+   */
   const onTransfer = (irId) => {
     const btn = document.getElementById('custpage_jj_btn_transfer');
     if (btn) btn.disabled = true;
@@ -48,6 +55,9 @@ define(['N/url', 'N/currentRecord'], (url, currentRecord) => {
   };
 
   // Suitelet form: confirm once and block a second submit
+  /**
+   * @returns {boolean} True to allow the submit, false to block it
+   */
   const saveRecord = () => {
     const rec = currentRecord.get();
     if (!rec.getField({ fieldId: 'custpage_jj_irid' })) return true; // not the Suitelet form
@@ -65,6 +75,9 @@ define(['N/url', 'N/currentRecord'], (url, currentRecord) => {
   };
 
   // Suitelet form: Back button
+  /**
+   * @returns {void}
+   */
   const goBack = () => {
     const irId = currentRecord.get().getValue({ fieldId: 'custpage_jj_irid' });
     window.location.href = url.resolveRecord({ recordType: 'itemreceipt', recordId: irId });

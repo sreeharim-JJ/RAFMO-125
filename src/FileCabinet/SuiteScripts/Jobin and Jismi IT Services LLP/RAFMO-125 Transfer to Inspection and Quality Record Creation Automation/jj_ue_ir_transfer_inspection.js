@@ -36,6 +36,13 @@ define(['N/ui/serverWidget', 'N/ui/message', 'N/runtime', 'N/error', 'N/log', 'N
     // The Transfer to Inspection button is only available on these Item Receipt forms
     const ALLOWED_FORMS = [355, 357];
 
+    /**
+     * @param {Object} context - User event context
+     * @param {Record} context.newRecord - Item Receipt being viewed
+     * @param {Form} context.form - Item Receipt form
+     * @param {string} context.type - Event type
+     * @returns {void}
+     */
     const beforeLoad = (context) => {
       if (context.type !== context.UserEventType.VIEW) return;
       if (runtime.executionContext !== runtime.ContextType.USER_INTERFACE) return;
@@ -90,6 +97,13 @@ define(['N/ui/serverWidget', 'N/ui/message', 'N/runtime', 'N/error', 'N/log', 'N
       });
     };
 
+    /**
+     * @param {Object} context - User event context
+     * @param {Record} context.newRecord - Item Receipt being saved
+     * @param {Record} context.oldRecord - Item Receipt before the change
+     * @param {string} context.type - Event type
+     * @returns {void}
+     */
     const beforeSubmit = (context) => {
       const T = context.UserEventType;
       const ctxType = runtime.executionContext;
